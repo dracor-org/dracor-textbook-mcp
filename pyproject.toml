@@ -1,0 +1,25 @@
+[project]
+name = "dracor-textbook-mcp"
+version = "0.1.0"
+description = "MCP server over the DraCor Textbook: contents and chapter status, chapter and section text, and self-tests run question by question without giving the answers away."
+authors = [
+    { name = "Ingo Börner", email = "ingo.boerner@uni-potsdam.de" },
+]
+requires-python = ">=3.10"
+dependencies = [
+    "requests",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+mcp = ["fastmcp>=2"]
+
+[project.scripts]
+dracor-textbook-mcp = "dracor_textbook_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dracor_textbook_mcp"]

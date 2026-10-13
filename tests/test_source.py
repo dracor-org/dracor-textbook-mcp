@@ -1,0 +1,175 @@
+"""Tests against fixtures taken from the real textbook, not against the network.
+
+Every trap in here was walked into while writing the parser, which is why each
+test says what it would catch.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from dracor_textbook_mcp.source import (
+    figure_source_path,
+    one_section,
+    parse_assessment,
+    parse_chapter_meta,
+    parse_figures,
+    parse_quiz_literals,
+    parse_toc,
+    sections,
+    to_prose,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def fixture(name: str) -> str:
+    return (FIXTURES / name).read_text("utf-8")
+
+
+# ------------------------------------------------------------------ contents
+
+
+def test_the_order_comes_from_the_book_not_the_directory():
+    """`_toc.yml` is where the editors say what belongs to the book, in which
+    order, and which self-test belongs to which chapter. A directory listing
+    knows none of that."""
+    chapters = parse_toc(fixture("_toc.yml"))
+    assert [c.number for c in chapters] == ["01", "02", "03", "04", "05", "06"]
+    assert chapters[0].assessment is None, "the preface has no self-test"
+    assert sum(1 for c in chapters if c.assessment) == 5
+    api = next(c for c in chapters if c.number == "05")
+    assert api.path == "chapters/05-api-working-with-dracor-programmatically.md"
+    assert api.assessment == "assessment/05-api-working-with-dracor-assessment.md"
+    assert api.page.endswith(".html")
+
+
+# -------------------------------------------------------------------- status
+
+
+def test_authors_are_read_however_they_were_written():
+    """Chapter 5 writes `author:`, chapter 2 writes `authors:` with two names in
+    one semicolon-separated string. Picking one convention would silently drop a
+    co-author."""
+    five = parse_chapter_meta(fixture("chapter-05.md"))
+    two = parse_chapter_meta(fixture("chapter-02.md"))
+    assert five.authors == ("Ingo Börner",)
+    assert two.authors == ("Daniil Skorinkin", "Julia Jennifer Beine")
+
+
+def test_a_draft_and_a_review_status_are_two_statements():
+    """They come from two places - a warning in the body and the metadata block -
+    and a chapter can carry both. Merging them into one "status" would be an
+    invention."""
+    two = parse_chapter_meta(fixture("chapter-02.md"))
+    assert two.draft is True
+    assert "draft" in two.draft_note.lower()
+    assert two.review_status == "in progress"
+
+    five = parse_chapter_meta(fixture("chapter-05.md"))
+    assert five.draft is False
+    assert five.review_status == "Revised"
+    assert five.reviewer == "Antonio Rojas Castro"
+    assert five.version.startswith("0.2")
+
+
+# ---------------------------------------------------------------- self-tests
+
+
+def test_the_quiz_data_is_python_not_json():
+    """`"correct": False`. A JSON parser returns nothing here and says nothing
+    about it - which is how a first attempt found zero questions in a file with
+    ten."""
+    text = fixture("assessment-05.md")
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(text[text.index("q1 = [") + 5 : text.index("display_quiz(q1")])
+    assert len(parse_quiz_literals(text)) == 6
+
+
+def test_a_nested_bracket_does_not_end_the_question():
+    """Each question contains `"answers": [...]`, so a non-greedy `\\[.*?\\]`
+    stops at the end of the answers rather than of the question."""
+    literal = '''q1 = [{"question": "Which?", "type": "multiple_choice", "answers": [
+        {"answer": "a [bracketed] one", "correct": False, "feedback": "no"},
+        {"answer": "b", "correct": True, "feedback": "yes"}]}]
+'''
+    parsed = parse_quiz_literals(literal)
+    assert len(parsed) == 1
+    assert len(parsed[0]["answers"]) == 2, "a bracket inside an answer must not end the count"
+
+
+def test_all_ten_questions_are_found_and_told_apart():
+    """Six multiple choice and four hands-on exercises. Parsing only the quiz
+    blocks finds six and leaves four unmentioned, which is worse than failing:
+    a self-test would silently be 40 % shorter."""
+    questions = parse_assessment(fixture("assessment-05.md"))
+    assert [q.number for q in questions] == list(range(1, 11))
+    assert sum(1 for q in questions if q.kind == "multiple_choice") == 6
+    assert sum(1 for q in questions if q.kind == "exercise") == 4
+    for q in questions:
+        if q.kind == "multiple_choice":
+            assert len(q.answers) == 4
+            assert sum(1 for a in q.answers if a.correct) == 1
+            assert all(a.feedback for a in q.answers), "the authors wrote feedback for every option"
+
+
+def test_an_exercise_keeps_prompt_and_reference_apart():
+    """On the page the reference solution sits in a dropdown, hidden until the
+    reader asks. The parser keeps that separation so the server can too - and
+    the outer fence is longer than the ```python inside it, which is why the
+    pattern has to match the fence it opened with."""
+    questions = parse_assessment(fixture("assessment-05.md"))
+    seven = next(q for q in questions if q.number == 7)
+    assert seven.kind == "exercise"
+    assert "TODO" in seven.text, "the prompt is the version with the gaps"
+    assert seven.reference, "the reference solution must be captured, not swallowed by the inner fence"
+    assert "requests.get" in seven.reference
+    assert "TODO" not in seven.reference
+    assert seven.executed, "and what running it prints"
+
+
+# ------------------------------------------------------------------- reading
+
+
+def test_prose_keeps_the_code_and_drops_the_machinery():
+    prose = to_prose(fixture("chapter-05.md"))
+    assert not prose.startswith("---"), "front matter is gone"
+    assert ":tags:" not in prose, "cell tags are gone"
+    assert "{code-cell}" not in prose
+    assert "```" in prose, "but the code is still there"
+    assert len(sections(prose)) > 3
+
+
+def test_one_section_stops_at_the_next_heading_of_its_level():
+    prose = "# Title\n\nintro\n\n## One\n\nalpha\n\n### Deeper\n\nbeta\n\n## Two\n\ngamma\n"
+    part = one_section(prose, "One")
+    assert part is not None
+    assert "alpha" in part and "beta" in part, "a deeper heading belongs to it"
+    assert "gamma" not in part, "a sibling heading ends it"
+    assert one_section(prose, "nothing like this") is None
+
+
+# ------------------------------------------------------------------- figures
+
+
+def test_a_figure_carries_what_the_authors_said_about_it():
+    """A figure without its caption is a riddle, and the alt text is the
+    description somebody wrote for a reader who cannot see it."""
+    figures = parse_figures(fixture("chapter-05.md"))
+    assert len(figures) == 8
+    assert all(f.alt for f in figures), "every figure in this chapter has an alt text"
+    one = next(f for f in figures if f.name == "swaggerui-corpora-endpoint.png")
+    assert "Swagger UI" in one.alt
+    assert one.caption.startswith("The `/corpora` endpoint")
+
+
+def test_a_figure_path_is_resolved_against_the_chapter():
+    """Chapters sit in `chapters/` and write `../images/...`; the fetcher wants
+    the path from the docs root."""
+    assert (
+        figure_source_path("chapters/05-api.md", "../images/api/x.png") == "images/api/x.png"
+    )
+    assert figure_source_path("chapters/05-api.md", "./pic.png") == "chapters/pic.png"

@@ -1,0 +1,494 @@
+"""Reading the DraCor Textbook: fetching, and making sense of what comes back.
+
+The textbook is a Jupyter Book in `dracor-org/dracor-textbook`. Nothing here
+knows about MCP - this module turns the repository into plain data, and
+`server.py` decides what an agent may see of it.
+
+Two addresses, deliberately separate:
+
+* **source** is where the content is read from (raw GitHub today).
+* **site** is where a reader is sent (GitHub Pages today, dracor.org later).
+
+They are configuration, not constants, because the textbook is expected to move
+off GitHub Pages. A move is then one environment variable, and every link an
+agent has ever produced keeps the same shape.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+import requests
+import yaml
+
+DEFAULT_SOURCE = "https://raw.githubusercontent.com/dracor-org/dracor-textbook/main/docs"
+DEFAULT_SITE = "https://dracor-org.github.io/dracor-textbook"
+
+TIMEOUT = 20
+CACHE_SECONDS = 900
+
+
+class TextbookError(RuntimeError):
+    """The textbook could not be read. Says which address failed."""
+
+
+# --------------------------------------------------------------------- fetching
+
+
+class Fetcher:
+    """Raw files, cached for a while.
+
+    A textbook changes when somebody commits, which is rarely, so a short cache
+    keeps a walk through ten questions from becoming ten requests to GitHub.
+    `forget()` is what the refresh tool calls.
+    """
+
+    def __init__(self, source: str = DEFAULT_SOURCE, cache_seconds: int = CACHE_SECONDS) -> None:
+        self.source = source.rstrip("/")
+        self.cache_seconds = cache_seconds
+        self._cache: dict[str, tuple[float, str]] = {}
+
+    def forget(self) -> int:
+        count = len(self._cache)
+        self._cache.clear()
+        return count
+
+    def text(self, path: str) -> str:
+        path = path.lstrip("/")
+        hit = self._cache.get(path)
+        now = time.monotonic()
+        if hit and now - hit[0] < self.cache_seconds:
+            return hit[1]
+        url = f"{self.source}/{path}"
+        try:
+            response = requests.get(url, timeout=TIMEOUT)
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            raise TextbookError(f"could not read {url}: {type(exc).__name__}") from exc
+        response.encoding = response.encoding or "utf-8"
+        self._cache[path] = (now, response.text)
+        return response.text
+
+
+# ----------------------------------------------------------------------- model
+
+
+@dataclass
+class Chapter:
+    number: str  # "05", taken from the file name, which is what orders the book
+    slug: str  # "05-api-working-with-dracor-programmatically"
+    path: str  # "chapters/05-api-...md"
+    title: str  # from the table of contents, which is the editorial title
+    assessment: str | None = None  # path of the self-test, when there is one
+
+    @property
+    def page(self) -> str:
+        return re.sub(r"\.md$", ".html", self.path)
+
+
+@dataclass
+class ChapterMeta:
+    """What the chapter says about itself, from both of its two places.
+
+    The front matter and the "Chapter metadata" admonition do not agree on
+    everything and are not merged into one field here: the admonition carries a
+    review status and a reviewer that the front matter does not have, and a
+    chapter may additionally be flagged as a draft by a warning in its body.
+    Reporting all three separately is the point - a single "status" would be an
+    invention.
+    """
+
+    title: str = ""
+    authors: tuple[str, ...] = ()
+    date: str = ""
+    description: str = ""
+    keywords: tuple[str, ...] = ()
+    license: str = ""
+    version: str = ""
+    review_status: str = ""
+    reviewer: str = ""
+    draft: bool = False
+    draft_note: str = ""
+
+
+@dataclass
+class Answer:
+    text: str
+    correct: bool
+    feedback: str = ""
+
+
+@dataclass
+class Question:
+    number: int
+    kind: str  # "multiple_choice", "many_choice", "numeric", "task"
+    text: str
+    answers: list[Answer] = field(default_factory=list)
+    note: str = ""
+    reference: str = ""  # an exercise's reference solution, revealed on judging
+    executed: str = ""  # and what running it prints
+
+
+# ---------------------------------------------------------------------- parsing
+
+
+def parse_toc(text: str) -> list[Chapter]:
+    """The book's own order, from `_toc.yml`.
+
+    Taken from the table of contents rather than from a directory listing,
+    because the table of contents is where the editors say what belongs to the
+    book and in which order, and it is what ties a self-test to its chapter.
+    """
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError as exc:
+        raise TextbookError(f"the table of contents is not readable YAML: {exc}") from exc
+
+    chapters: list[Chapter] = []
+    for part in data.get("parts", []) or []:
+        for entry in part.get("chapters", []) or []:
+            file = str(entry.get("file", "")).strip()
+            if not file:
+                continue
+            slug = file.rsplit("/", 1)[-1]
+            assessment = None
+            for section in entry.get("sections", []) or []:
+                target = str(section.get("file", "")).strip()
+                if target:
+                    assessment = f"{target}.md"
+                    break
+            chapters.append(
+                Chapter(
+                    number=(re.match(r"(\d+)", slug).group(1) if re.match(r"(\d+)", slug) else ""),
+                    slug=slug,
+                    path=f"{file}.md",
+                    title=str(entry.get("title", "") or slug),
+                    assessment=assessment,
+                )
+            )
+    if not chapters:
+        raise TextbookError("the table of contents lists no chapters")
+    return chapters
+
+
+def split_front_matter(text: str) -> tuple[dict[str, Any], str]:
+    """The YAML block at the top, and the rest."""
+    if not text.startswith("---"):
+        return {}, text
+    end = text.find("\n---", 3)
+    if end == -1:
+        return {}, text
+    head = text[3:end]
+    body = text[end + 4 :]
+    try:
+        data = yaml.safe_load(head) or {}
+    except yaml.YAMLError:
+        return {}, body
+    return (data if isinstance(data, dict) else {}), body
+
+
+def _people(value: Any) -> tuple[str, ...]:
+    """Authors, however they were written.
+
+    One chapter writes `author:`, another `authors:`, and several names come as
+    one string separated by a semicolon. Guessing a single convention would
+    silently drop a co-author, which is the one thing not to get wrong about a
+    chapter somebody wrote.
+    """
+    if value is None:
+        return ()
+    if isinstance(value, (list, tuple)):
+        items = [str(v) for v in value]
+    else:
+        items = re.split(r"\s*;\s*|\s+and\s+", str(value))
+    return tuple(i.strip() for i in items if i.strip())
+
+
+ADMONITION_FIELD = re.compile(r"\*\*(?P<label>[A-Za-z ]+?):?\*\*[ \t]*(?P<value>[^\n*]*)")
+
+
+def parse_chapter_meta(text: str) -> ChapterMeta:
+    front, body = split_front_matter(text)
+    meta = ChapterMeta(
+        title=str(front.get("title", "") or ""),
+        authors=_people(front.get("authors", front.get("author"))),
+        date=str(front.get("date", "") or ""),
+        description=str(front.get("description", "") or ""),
+        keywords=tuple(str(k) for k in (front.get("keywords") or []) if str(k).strip()),
+        license=str(front.get("license", "") or ""),
+    )
+
+    block = re.search(r"\{admonition\}\s*Chapter metadata(?P<body>.*?)(?:\n```|\n````|\Z)", body, re.S)
+    if block:
+        for found in ADMONITION_FIELD.finditer(block.group("body")):
+            label = found.group("label").strip().lower()
+            value = found.group("value").strip()
+            if label in ("author", "authors") and value:
+                meta.authors = meta.authors or _people(value)
+            elif label == "version":
+                meta.version = value
+            elif label in ("review status", "status"):
+                meta.review_status = value
+            elif label in ("reviewer", "reviewers"):
+                meta.reviewer = value
+
+    # A chapter can also be marked a draft by a warning in its body, which is
+    # not the same statement as an empty review status: chapter 2 carries it
+    # while naming a reviewer. Both are reported.
+    warning = re.search(r"\{warning\}\s*(?P<body>.*?)(?:\n```|\n````|\Z)", body, re.S)
+    if warning:
+        note = " ".join(warning.group("body").split())
+        if re.search(r"\bdraft\b", note, re.I):
+            meta.draft = True
+            meta.draft_note = note[:400]
+    return meta
+
+
+QUIZ_ASSIGNMENT = re.compile(r"^[ \t]*(?:q\w*|questions?)[ \t]*=[ \t]*(?=\[)", re.M)
+
+
+def _balanced(text: str, start: int) -> str | None:
+    """From the `[` at `start` to the bracket that closes it.
+
+    Counted rather than matched with a regular expression, because the question
+    list contains a nested one: `"answers": [...]`. A non-greedy pattern stops
+    at the first `]`, which is the end of the answers and not of the question -
+    a first attempt found zero questions in a file with ten. Quoted strings are
+    skipped so a bracket inside an answer text cannot end the count either.
+    """
+    depth, index, quote = 0, start, ""
+    while index < len(text):
+        char = text[index]
+        if quote:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+        index += 1
+    return None
+
+
+def parse_quiz_literals(text: str) -> list[dict[str, Any]]:
+    """The question dictionaries out of the `jupyterquiz` cells.
+
+    They are **Python** literals, not JSON: `"correct": False`. A JSON parser
+    returns nothing at all here, and says nothing about it.
+    """
+    out: list[dict[str, Any]] = []
+    for found in QUIZ_ASSIGNMENT.finditer(text):
+        literal = _balanced(text, found.end())
+        if not literal:
+            continue
+        try:
+            value = ast.literal_eval(literal)
+        except (ValueError, SyntaxError):
+            continue
+        if isinstance(value, dict):
+            value = [value]
+        for item in value if isinstance(value, list) else []:
+            if isinstance(item, dict) and item.get("question"):
+                out.append(item)
+    return out
+
+
+QUESTION_HEADING = re.compile(r"^#{2,3}[ \t]*(?:Question|Frage)[ \t]*(?P<number>\d+)[^\n]*$", re.M)
+EXERCISE = re.compile(r"(?P<label>Student exercise[^\n]*|Aufgabe[^\n]*):?\s*\n(?P<body>.*?)(?=\n`{3,4}\{admonition\}|\nExecuted reference|\Z)", re.S)
+# The fence length is captured and back-referenced: in MyST the outer fence is
+# longer than the one it contains, so a pattern that ends at any run of
+# backticks ends at the ```python *inside* the admonition and returns nothing.
+REFERENCE = re.compile(
+    r"(?P<fence>`{3,})\{admonition\}[ \t]*Reference solution[^\n]*\n(?::[^\n]*\n)*(?P<body>.*?)\n(?P=fence)",
+    re.S,
+)
+EXECUTED = re.compile(r"Executed reference output:?\s*\n(?P<body>.*?)(?=\n#{2,3}[ \t]|\Z)", re.S)
+
+
+def parse_assessment(text: str) -> list[Question]:
+    """Every question of one self-test, in the order the page asks them.
+
+    Walked by heading rather than by quiz block, because a self-test mixes the
+    two: in the API chapter, questions 1 to 6 are multiple choice and 7 to 10
+    are hands-on exercises with a reference solution. Parsing only the quiz
+    blocks found six of ten and said nothing about the rest.
+    """
+    marks = list(QUESTION_HEADING.finditer(text))
+    questions: list[Question] = []
+    for index, mark in enumerate(marks):
+        stop = marks[index + 1].start() if index + 1 < len(marks) else len(text)
+        chunk = text[mark.start() : stop]
+        number = int(mark.group("number"))
+
+        quizzes = parse_quiz_literals(chunk)
+        if quizzes:
+            raw = quizzes[0]
+            answers = [
+                Answer(
+                    text=str(option.get("answer", "")).strip(),
+                    correct=bool(option.get("correct")),
+                    feedback=str(option.get("feedback", "")).strip(),
+                )
+                for option in raw.get("answers", []) or []
+                if isinstance(option, dict)
+            ]
+            questions.append(
+                Question(
+                    number=number,
+                    kind=str(raw.get("type", "multiple_choice")),
+                    text=str(raw.get("question", "")).strip(),
+                    answers=answers,
+                )
+            )
+            continue
+
+        # A hands-on exercise: the prompt and the self-check are what the page
+        # shows, and the reference solution sits in a dropdown - hidden until
+        # the reader asks for it. The split between `prompt` and `reference`
+        # keeps that, one level down.
+        exercise = EXERCISE.search(chunk)
+        reference = REFERENCE.search(chunk)
+        executed = EXECUTED.search(chunk)
+        prompt = (exercise.group("body") if exercise else chunk[len(mark.group(0)) :]).strip()
+        questions.append(
+            Question(
+                number=number,
+                kind="exercise",
+                text=prompt,
+                note="hands-on: nothing to tick. The reference solution is revealed on judging.",
+                reference=(reference.group("body").strip() if reference else ""),
+                executed=(executed.group("body").strip() if executed else ""),
+            )
+        )
+    return questions
+
+
+# ------------------------------------------------------------------- prose
+# Jupyter Book markup is for a browser, not for reading aloud. What an agent
+# needs is the prose and the code, without the directives around them.
+
+DIRECTIVE_OPEN = re.compile(r"^\s*`{3,4}\{(?P<name>[a-z-]+)\}(?P<arg>[^\n]*)$")
+CELL_TAG = re.compile(r"^\s*:(?:tags|class|label|name|align|width|figwidth):.*$", re.M)
+
+
+def to_prose(text: str) -> str:
+    """Readable Markdown: front matter gone, directives unwrapped, tags dropped."""
+    _, body = split_front_matter(text)
+    body = CELL_TAG.sub("", body)
+    out: list[str] = []
+    for line in body.splitlines():
+        opened = DIRECTIVE_OPEN.match(line)
+        if opened:
+            name = opened.group("name")
+            arg = opened.group("arg").strip()
+            if name in ("code-cell", "code-block"):
+                out.append("```")  # keep the code, drop the cell machinery
+            elif name in ("admonition", "note", "warning", "tip", "important", "seealso"):
+                label = arg or name.capitalize()
+                out.append(f"> **{label}**")
+            else:
+                out.append(f"> **{name}** {arg}".rstrip())
+            continue
+        out.append(line)
+    cleaned = "\n".join(out)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip() + "\n"
+
+
+SECTION = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<title>.+?)\s*$", re.M)
+
+
+def sections(prose: str) -> list[str]:
+    return [m.group("title").strip() for m in SECTION.finditer(prose)]
+
+
+def one_section(prose: str, wanted: str) -> str | None:
+    """One heading and everything under it, until a heading of the same level."""
+    target = wanted.strip().lower()
+    found = [m for m in SECTION.finditer(prose) if m.group("title").strip().lower() == target]
+    if not found:
+        found = [m for m in SECTION.finditer(prose) if target in m.group("title").strip().lower()]
+    if not found:
+        return None
+    start = found[0]
+    level = len(start.group("hashes"))
+    for nxt in SECTION.finditer(prose, start.end()):
+        if len(nxt.group("hashes")) <= level:
+            return prose[start.start() : nxt.start()].strip() + "\n"
+    return prose[start.start() :].strip() + "\n"
+
+# ------------------------------------------------------------------ figures
+
+FIGURE = re.compile(
+    r"(?P<fence>`{3,})\{figure\}[ \t]*(?P<path>[^\n]+)\n"
+    r"(?:---\n(?P<options>.*?)---\n)?"
+    r"(?P<caption>.*?)\n(?P=fence)",
+    re.S,
+)
+
+
+@dataclass
+class Figure:
+    path: str  # as written in the chapter: "../images/api/x.png"
+    name: str  # "x.png"
+    alt: str = ""
+    caption: str = ""
+
+
+def parse_figures(text: str) -> list[Figure]:
+    """The figures of a chapter, with what the authors wrote about them.
+
+    A `{figure}` carries an `alt` describing what is on the picture and a caption
+    explaining why it is there. Both are worth more than the file name: a
+    figure posted without them is a riddle.
+    """
+    out: list[Figure] = []
+    for found in FIGURE.finditer(text):
+        path = found.group("path").strip()
+        options: dict[str, Any] = {}
+        if found.group("options"):
+            try:
+                loaded = yaml.safe_load(found.group("options"))
+                if isinstance(loaded, dict):
+                    options = loaded
+            except yaml.YAMLError:
+                options = {}
+        out.append(
+            Figure(
+                path=path,
+                name=path.rsplit("/", 1)[-1],
+                alt=str(options.get("alt", "") or "").strip(),
+                caption=" ".join(str(found.group("caption") or "").split()),
+            )
+        )
+    return out
+
+
+def figure_source_path(chapter_path: str, figure_path: str) -> str:
+    """Where a figure lives relative to the docs root.
+
+    Chapters write `../images/api/x.png` because they sit in `chapters/`. The
+    fetcher wants `images/api/x.png`.
+    """
+    parts = chapter_path.split("/")[:-1] + figure_path.split("/")
+    stack: list[str] = []
+    for part in parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if stack:
+                stack.pop()
+            continue
+        stack.append(part)
+    return "/".join(stack)

@@ -1,0 +1,138 @@
+"""The property the whole interface is built on: asking does not reveal.
+
+These call the tools with the fetcher pointed at the fixtures, so no network is
+involved and the assertions are about the shape of what an agent receives.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from dracor_textbook_mcp import server as srv
+from dracor_textbook_mcp.source import TextbookError
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+NAMES = {
+    "_toc.yml": "_toc.yml",
+    "chapters/05-api-working-with-dracor-programmatically.md": "chapter-05.md",
+    "chapters/02-corpus-building-in-dracor.md": "chapter-02.md",
+    "assessment/05-api-working-with-dracor-assessment.md": "assessment-05.md",
+}
+
+
+class Local:
+    """Stands in for the fetcher: the four files we keep as fixtures."""
+
+    def text(self, path: str) -> str:
+        name = NAMES.get(path.lstrip("/"))
+        if name is None:
+            raise TextbookError(f"not a fixture: {path}")
+        return (FIXTURES / name).read_text("utf-8")
+
+    def forget(self) -> int:
+        return 0
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    monkeypatch.setattr(srv, "_fetch", Local())
+
+
+def call(tool, **kwargs):
+    return getattr(tool, "fn", tool)(**kwargs)
+
+
+def test_asking_a_question_does_not_reveal_the_answer():
+    """The reason the interface is split in two. If a question arrived with
+    `correct` beside it, the agent could not help knowing the answer - it would
+    be in its context - and the self-test would be theatre."""
+    question = call(srv.get_question, chapter="05", number=1)
+    blob = json.dumps(question, ensure_ascii=False).lower()
+
+    assert "correct" not in blob
+    assert "feedback" not in blob
+    assert len(question["options"]) == 4
+    assert [o["label"] for o in question["options"]] == ["A", "B", "C", "D"]
+    assert question["question"].startswith("In the DraCor context")
+
+
+def test_an_exercise_is_handed_over_without_its_solution():
+    question = call(srv.get_question, chapter="05", number=7)
+    assert question["kind"] == "exercise"
+    assert "TODO" in question["question"]
+    # The word appears in the note that explains the split; what must not be
+    # there is the solution itself.
+    handed_over = json.dumps(question)
+    assert "requests.get(url" not in handed_over
+    assert "Number of corpora" not in handed_over
+    assert "reference_solution" not in handed_over
+
+    judged = call(srv.judge_answer, chapter="05", number=7)
+    assert "requests.get" in judged["reference_solution"]
+    assert judged["reference_output"]
+    assert "not the only right answer" in judged["note"]
+
+
+def test_judging_says_what_the_authors_said():
+    wrong = call(srv.judge_answer, chapter="05", number=1, choice="A")
+    assert wrong["correct"] is False
+    assert wrong["correct_options"] == ["B"]
+    assert "Swagger UI documentation" in wrong["feedback_on_their_answer"][0]["text"]
+
+    right = call(srv.judge_answer, chapter="05", number=1, choice="b")
+    assert right["correct"] is True, "the label is read case-insensitively"
+    assert right["why"], "and the reasoning comes along"
+
+
+def test_an_option_that_does_not_exist_is_refused():
+    with pytest.raises(TextbookError, match="no option Z"):
+        call(srv.judge_answer, chapter="05", number=1, choice="Z")
+    with pytest.raises(TextbookError):
+        call(srv.judge_answer, chapter="05", number=1, choice="")
+
+
+def test_a_chapter_is_found_by_number_slug_or_word():
+    for wanted in ("05", "5", "api", "chapters/05-api-working-with-dracor-programmatically"[9:]):
+        found = call(srv.chapter_sections, chapter=wanted)
+        assert found["chapter"] == "05"
+    with pytest.raises(TextbookError, match="no chapter"):
+        call(srv.chapter_sections, chapter="42")
+
+
+def test_every_answer_carries_the_link_to_cite():
+    """The textbook is also the thing worth pointing a reader at, so no answer
+    comes back without the address of what it came from."""
+    for result in (
+        call(srv.chapter_sections, chapter="05"),
+        call(srv.read_chapter, chapter="05", section="What is an API?"),
+        call(srv.start_assessment, chapter="05"),
+        call(srv.get_question, chapter="05", number=1),
+    ):
+        assert result["link"].startswith("https://")
+        assert result["link"].endswith(".html")
+
+
+def test_the_site_address_is_configuration_not_a_constant(monkeypatch):
+    """The textbook is expected to move off GitHub Pages onto dracor.org. Then
+    one variable changes and every link keeps its shape."""
+    monkeypatch.setattr(srv, "SITE", "https://dracor.org/textbook")
+    link = call(srv.chapter_sections, chapter="05")["link"]
+    assert link == "https://dracor.org/textbook/chapters/05-api-working-with-dracor-programmatically.html"
+
+
+def test_a_chapter_marked_draft_says_so_when_it_is_read():
+    """So that an answer built on it can carry the caveat."""
+    assert call(srv.read_chapter, chapter="02")["draft"] is True
+    assert call(srv.read_chapter, chapter="05")["draft"] is False
+
+
+def test_figures_come_with_their_caption_and_a_usable_url():
+    figures = call(srv.chapter_figures, chapter="05")
+    assert figures["count"] == 8
+    one = next(i for i in figures["figures"] if i["name"] == "swaggerui-corpora-endpoint.png")
+    assert one["alt"] and one["caption"]
+    assert one["url"].endswith("/images/api/swaggerui-corpora-endpoint.png")
