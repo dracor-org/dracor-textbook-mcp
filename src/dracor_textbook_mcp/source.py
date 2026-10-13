@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import re
+import unicodedata
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -378,28 +379,49 @@ def parse_assessment(text: str) -> list[Question]:
 # Jupyter Book markup is for a browser, not for reading aloud. What an agent
 # needs is the prose and the code, without the directives around them.
 
-DIRECTIVE_OPEN = re.compile(r"^\s*`{3,4}\{(?P<name>[a-z-]+)\}(?P<arg>[^\n]*)$")
+DIRECTIVE_OPEN = re.compile(r"^\s*(?P<ticks>`{3,})\{(?P<name>[a-z-]+)\}(?P<arg>[^\n]*)$")
+BARE_FENCE = re.compile(r"^\s*(?P<ticks>`{3,})\s*[a-zA-Z0-9]*\s*$")
+ADMONITIONS = frozenset({"admonition", "note", "warning", "tip", "important", "seealso", "hint", "attention"})
 CELL_TAG = re.compile(r"^\s*:(?:tags|class|label|name|align|width|figwidth):.*$", re.M)
 
 
 def to_prose(text: str) -> str:
-    """Readable Markdown: front matter gone, directives unwrapped, tags dropped."""
+    """Readable Markdown: front matter gone, directives unwrapped, tags dropped.
+
+    The fences have to stay balanced. An earlier version replaced a directive's
+    **opening** fence with a quote line and left its **closing** one in place,
+    so every fence after that point was out of step - and a scanner that skips
+    code blocks then swallowed 17 real headings while keeping 18 Python comments
+    as if they were headings. Hence the stack: what was unwrapped as prose has
+    its closing fence dropped, what stayed a code block keeps it.
+    """
     _, body = split_front_matter(text)
     body = CELL_TAG.sub("", body)
     out: list[str] = []
+    stack: list[tuple[str, bool]] = []  # (fence, True if it stays a code fence)
     for line in body.splitlines():
         opened = DIRECTIVE_OPEN.match(line)
         if opened:
+            fence = line.strip()[: len(line.strip()) - len(line.strip().lstrip("`"))]
             name = opened.group("name")
             arg = opened.group("arg").strip()
             if name in ("code-cell", "code-block"):
-                out.append("```")  # keep the code, drop the cell machinery
-            elif name in ("admonition", "note", "warning", "tip", "important", "seealso"):
-                label = arg or name.capitalize()
-                out.append(f"> **{label}**")
+                out.append("```")
+                stack.append((fence, True))
             else:
-                out.append(f"> **{name}** {arg}".rstrip())
+                label = arg or name.capitalize()
+                out.append(f"> **{label}**" if name in ADMONITIONS else f"> **{name}** {arg}".rstrip())
+                stack.append((fence, False))
             continue
+        bare = BARE_FENCE.match(line)
+        if bare and stack:
+            fence = bare.group("ticks")
+            top_fence, is_code = stack[-1]
+            if fence[0] == top_fence[0] and len(fence) >= len(top_fence):
+                stack.pop()
+                if is_code:
+                    out.append("```")
+                continue
         out.append(line)
     cleaned = "\n".join(out)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
@@ -407,26 +429,56 @@ def to_prose(text: str) -> str:
 
 
 SECTION = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<title>.+?)\s*$", re.M)
+FENCE = re.compile(r"^\s*(?P<ticks>`{3,}|~{3,})")
+
+
+def headings(prose: str) -> list[tuple[int, int, str]]:
+    """Every real heading as (offset, level, title) - code blocks skipped.
+
+    A `#` at the start of a line inside a fence is a Python comment, not a
+    heading. Chapter 5 has 29 of them ("# Request JSON (the default)"), and
+    counting them as headings produced 67 sections where the rendered page has
+    38 - and with them 29 anchors that point at nothing. A link that looks right
+    and does not jump is worse than no link.
+    """
+    out: list[tuple[int, int, str]] = []
+    fence = ""
+    offset = 0
+    for line in prose.splitlines(keepends=True):
+        stripped = line.rstrip("\n")
+        opened = FENCE.match(stripped)
+        if opened:
+            ticks = opened.group("ticks")
+            if not fence:
+                fence = ticks
+            elif ticks[0] == fence[0] and len(ticks) >= len(fence):
+                fence = ""
+            offset += len(line)
+            continue
+        if not fence:
+            found = SECTION.match(stripped)
+            if found:
+                out.append((offset, len(found.group("hashes")), found.group("title").strip()))
+        offset += len(line)
+    return out
 
 
 def sections(prose: str) -> list[str]:
-    return [m.group("title").strip() for m in SECTION.finditer(prose)]
+    return [title for _, _, title in headings(prose)]
 
 
 def one_section(prose: str, wanted: str) -> str | None:
     """One heading and everything under it, until a heading of the same level."""
     target = wanted.strip().lower()
-    found = [m for m in SECTION.finditer(prose) if m.group("title").strip().lower() == target]
-    if not found:
-        found = [m for m in SECTION.finditer(prose) if target in m.group("title").strip().lower()]
+    marks = headings(prose)
+    found = [m for m in marks if m[2].lower() == target] or [m for m in marks if target in m[2].lower()]
     if not found:
         return None
     start = found[0]
-    level = len(start.group("hashes"))
-    for nxt in SECTION.finditer(prose, start.end()):
-        if len(nxt.group("hashes")) <= level:
-            return prose[start.start() : nxt.start()].strip() + "\n"
-    return prose[start.start() :].strip() + "\n"
+    for offset, level, _ in marks:
+        if offset > start[0] and level <= start[1]:
+            return prose[start[0] : offset].strip() + "\n"
+    return prose[start[0] :].strip() + "\n"
 
 # ------------------------------------------------------------------ figures
 
@@ -492,3 +544,29 @@ def figure_source_path(chapter_path: str, figure_path: str) -> str:
             continue
         stack.append(part)
     return "/".join(stack)
+
+# ------------------------------------------------------------------- anchors
+
+NUMBERING = re.compile(r"^\s*\d+(?:\.\d+)*\.?\s+")
+INLINE_MARKUP = re.compile(r"[`*_\[\]()]")
+
+
+def anchor(title: str) -> str:
+    """The fragment Jupyter Book gives a heading, so a link can point at it.
+
+    Derived, not guessed: checked against the rendered page of chapter 5, where
+    it reproduces all 38 anchors and invents none. The rule that is easy to get
+    wrong is the **numbering** - the headings read "4. Theoretical background"
+    and "4.1 What is an API?", and the number is dropped from the fragment. A
+    first attempt kept it and matched nothing.
+
+    Punctuation goes (`What is an API?` -> `what-is-an-api`), so does inline
+    markup, accents are folded, and runs of spaces or hyphens become one.
+    """
+    text = NUMBERING.sub("", str(title or ""))
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = INLINE_MARKUP.sub("", text).lower()
+    text = re.sub(r"[^a-z0-9\s-]", "", text)
+    return re.sub(r"[\s-]+", "-", text).strip("-")
+

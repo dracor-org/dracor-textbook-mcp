@@ -113,7 +113,17 @@ def test_every_answer_carries_the_link_to_cite():
         call(srv.get_question, chapter="05", number=1),
     ):
         assert result["link"].startswith("https://")
-        assert result["link"].endswith(".html")
+        assert ".html" in result["link"]
+
+    # A section is cited at the section, not at the top of a long page.
+    part = call(srv.read_chapter, chapter="05", section="What is an API?")
+    assert part["link"].endswith(".html#what-is-an-api")
+    assert part["section"] == "4.1. What Is an API?", "the heading as the chapter writes it"
+
+    # And every heading comes with the link that jumps to it.
+    listed = call(srv.chapter_sections, chapter="05")["sections"]
+    assert len(listed) == 38
+    assert all("#" in s["link"] for s in listed)
 
 
 def test_the_site_address_is_configuration_not_a_constant(monkeypatch):

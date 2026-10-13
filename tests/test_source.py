@@ -173,3 +173,63 @@ def test_a_figure_path_is_resolved_against_the_chapter():
         figure_source_path("chapters/05-api.md", "../images/api/x.png") == "images/api/x.png"
     )
     assert figure_source_path("chapters/05-api.md", "./pic.png") == "chapters/pic.png"
+
+
+def test_the_anchors_match_the_rendered_page_exactly():
+    """A link that looks right and does not jump is worse than no link, so the
+    rule is checked against the ids the published page actually carries
+    (`chapter-05-anchors.txt`, taken from it). Two mistakes it catches:
+
+    * the headings are numbered ("4. Theoretical Background") and Jupyter Book
+      drops the number from the fragment — keeping it matched nothing at all;
+    * a `#` at the start of a line inside a code fence is a Python comment, and
+      chapter 5 has 29 of them. Counting those as headings produced 67 sections
+      where the page has 38, and 29 anchors pointing nowhere.
+    """
+    from dracor_textbook_mcp.source import anchor
+
+    prose = to_prose(fixture("chapter-05.md"))
+    computed = [anchor(title) for title in sections(prose) if anchor(title)]
+    published = [line for line in fixture("chapter-05-anchors.txt").split() if line]
+
+    assert len(published) == 38
+    assert sorted(computed) == sorted(published), "every anchor, and no invented ones"
+
+
+def test_a_python_comment_is_not_a_heading():
+    prose = to_prose("""---
+title: x
+---
+
+# Real heading
+
+```{code-cell} ipython3
+# Request JSON (the default)
+import requests
+```
+
+## Another real one
+""")
+    assert sections(prose) == ["Real heading", "Another real one"]
+
+
+def test_unwrapping_a_directive_keeps_the_fences_balanced():
+    """It used to replace the opening fence and leave the closing one, so every
+    fence after it was out of step."""
+    prose = to_prose("""---
+title: x
+---
+
+# One
+
+````{admonition} Reference solution
+:class: tip, dropdown
+```python
+x = 1
+```
+````
+
+## Two
+""")
+    assert sections(prose) == ["One", "Two"], "the heading after the admonition survives"
+    assert prose.count("```") % 2 == 0, "and the code fences are paired"

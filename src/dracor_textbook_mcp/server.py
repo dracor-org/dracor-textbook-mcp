@@ -30,6 +30,7 @@ from .source import (
     Fetcher,
     Question,
     TextbookError,
+    anchor,
     figure_source_path,
     one_section,
     parse_assessment,
@@ -161,14 +162,23 @@ def textbook_contents() -> dict:
 
 @mcp.tool
 def chapter_sections(chapter: str) -> dict:
-    """The headings of one chapter, to pick a section before reading it."""
+    """The headings of one chapter, each with the link that jumps straight to it.
+
+    Use the section link, not the chapter link, when your answer is about one
+    place in a chapter: it lands the reader on the paragraph instead of at the
+    top of a long page.
+    """
     found = _find(_chapters(), chapter)
     prose = to_prose(_fetch.text(found.path))
+    page = _link(found.path)
+    titles = sections(prose)
     return {
         "chapter": found.number,
         "title": found.title,
-        "link": _link(found.path),
-        "sections": sections(prose),
+        "link": page,
+        "sections": [
+            {"title": title, "link": f"{page}#{anchor(title)}"} for title in titles if anchor(title)
+        ],
     }
 
 
@@ -201,7 +211,14 @@ def read_chapter(chapter: str, section: str = "") -> dict:
             raise TextbookError(
                 f"chapter {found.number} has no section {section!r}. It has: " + ", ".join(sections(prose))
             )
-        answer["section"] = section
+        # The heading as the chapter writes it, so the fragment matches the page
+        # rather than the words the caller happened to type.
+        heading = next(
+            (s for s in sections(prose) if s.strip().lower() == section.strip().lower()),
+            next((s for s in sections(prose) if section.strip().lower() in s.strip().lower()), section),
+        )
+        answer["section"] = heading
+        answer["link"] = f"{_link(found.path)}#{anchor(heading)}"
         answer["text"] = part
     else:
         answer["text"] = prose
@@ -235,7 +252,11 @@ def search_textbook(query: str, limit: int = 8) -> dict:
                         "title": chapter.title,
                         "section": heading,
                         "snippet": " ".join(line.split())[:300],
-                        "link": _link(chapter.path),
+                        "link": (
+                            f"{_link(chapter.path)}#{anchor(heading)}"
+                            if heading and anchor(heading)
+                            else _link(chapter.path)
+                        ),
                     }
                 )
                 if len(hits) >= int(limit):
