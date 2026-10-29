@@ -20,7 +20,7 @@ WORKDIR /app
 
 COPY pyproject.toml /app/pyproject.toml
 COPY src /app/src
-RUN pip install --no-cache-dir '/app[mcp]'
+RUN pip install --no-cache-dir '/app[mcp]' 'fastmcp==4.1.4'
 
 # HTTP on 0.0.0.0:8080 inside the container. No token: the textbook repository
 # is public and read over raw.githubusercontent.com.

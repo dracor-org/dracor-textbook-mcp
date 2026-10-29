@@ -1,0 +1,81 @@
+# dracor-textbook-mcp on OKD (EOSC EU Node, eu-2). Stateless: no volume, no
+# Secret. Reads the textbook at runtime from TEXTBOOK_SOURCE, so the pod needs
+# egress to raw.githubusercontent.com:443.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dracor-textbook-mcp
+  labels:
+    app: dracor-textbook-mcp
+    app.kubernetes.io/name: dracor-textbook-mcp
+    app.kubernetes.io/part-of: dracor-textbook
+    app.kubernetes.io/component: mcp
+    app.kubernetes.io/version: "0.1.0"
+spec:
+  replicas: 1
+  # Stateless (the only state is a 15-minute in-process cache), so a rolling
+  # update costs nothing.
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app: dracor-textbook-mcp
+  template:
+    metadata:
+      labels:
+        app: dracor-textbook-mcp
+        app.kubernetes.io/name: dracor-textbook-mcp
+        app.kubernetes.io/part-of: dracor-textbook
+        app.kubernetes.io/component: mcp
+        app.kubernetes.io/version: "0.1.0"
+    spec:
+      containers:
+        - name: mcp
+          # Through EOSC's Harbor `base/` Docker Hub proxy, not docker.io: all
+          # tenants on eu-2 share one egress IP and Docker Hub's anonymous pull
+          # limit. Pinned by digest: ingoboerner/dracor-textbook-mcp:0.1.0
+          # (multi-arch index, amd64 + arm64, fastmcp 4.1.4).
+          image: registry.eu-2.paas.open-science-cloud.ec.europa.eu/base/ingoboerner/dracor-textbook-mcp@sha256:b1fbeda655a409859345a829556d365f95a2768979a80587bfed378681732075
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            # The image already defaults to these; stated here so a reader of
+            # the manifest sees where the content comes from and where links go.
+            - name: TEXTBOOK_MCP_TRANSPORT
+              value: "http"
+            - name: TEXTBOOK_MCP_HOST
+              value: "0.0.0.0"
+            - name: TEXTBOOK_MCP_PORT
+              value: "8080"
+            - name: TEXTBOOK_SOURCE
+              value: "https://raw.githubusercontent.com/dracor-org/dracor-textbook/main/docs"
+            - name: TEXTBOOK_SITE
+              value: "https://dracor-org.github.io/dracor-textbook"
+          resources:
+            # ~110 MiB RSS measured after start; the cached book adds ~215 KB.
+            # The LimitRange has no defaults, so both are required.
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+          # No /health endpoint, and a plain GET on /mcp is an error (400), so
+          # the probes check the TCP port.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3

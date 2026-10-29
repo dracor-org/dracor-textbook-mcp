@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: dracor-textbook-mcp
+  labels:
+    app: dracor-textbook-mcp
+    app.kubernetes.io/name: dracor-textbook-mcp
+    app.kubernetes.io/part-of: dracor-textbook
+    app.kubernetes.io/component: mcp
+spec:
+  type: ClusterIP
+  selector:
+    app: dracor-textbook-mcp
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

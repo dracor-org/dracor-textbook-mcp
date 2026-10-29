@@ -1,0 +1,30 @@
+# Public and anonymous on purpose: the textbook is public (CC BY 4.0), and the
+# server only reads it. The MCP endpoint is /mcp on the generated hostname.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: dracor-textbook-mcp
+  labels:
+    app: dracor-textbook-mcp
+    app.kubernetes.io/name: dracor-textbook-mcp
+    app.kubernetes.io/part-of: dracor-textbook
+    app.kubernetes.io/component: mcp
+  # Rate limits are per source IP. All calls of one bot come from one address,
+  # and several bots may share it, so the limits sit above the Fuseki ones
+  # (10 concurrent / 30 http).
+  annotations:
+    haproxy.router.openshift.io/timeout: 60s
+    haproxy.router.openshift.io/rate-limit-connections: "true"
+    haproxy.router.openshift.io/rate-limit-connections.concurrent-tcp: "30"
+    haproxy.router.openshift.io/rate-limit-connections.rate-http: "100"
+spec:
+  to:
+    kind: Service
+    name: dracor-textbook-mcp
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None
