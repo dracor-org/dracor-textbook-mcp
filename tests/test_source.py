@@ -38,13 +38,26 @@ def test_the_order_comes_from_the_book_not_the_directory():
     order, and which self-test belongs to which chapter. A directory listing
     knows none of that."""
     chapters = parse_toc(fixture("_toc.yml"))
-    assert [c.number for c in chapters] == ["01", "02", "03", "04", "05", "06"]
+    assert [c.number for c in chapters] == ["01", "02", "03", "04", "05", "06", "A"]
     assert chapters[0].assessment is None, "the preface has no self-test"
     assert sum(1 for c in chapters if c.assessment) == 5
     api = next(c for c in chapters if c.number == "05")
     assert api.path == "chapters/05-api-working-with-dracor-programmatically.md"
     assert api.assessment == "assessment/05-api-working-with-dracor-assessment.md"
     assert api.page.endswith(".html")
+
+
+def test_the_appendix_is_designated_by_the_letter_the_book_gives_it():
+    """An appendix has no number in its file name, so it used to get "" - and
+    every tool that wants a chapter refused it, because "" is not a chapter.
+    The editors do give it a designation, in the title ("A. Running the
+    Textbook ..."), and that is what is read here rather than invented."""
+    chapters = parse_toc(fixture("_toc.yml"))
+    appendix = chapters[-1]
+    assert appendix.number == "A"
+    assert appendix.path == "appendix/running-the-textbook-as-an-interactive-notebook.md"
+    assert appendix.assessment is None
+    assert appendix.page == "appendix/running-the-textbook-as-an-interactive-notebook.html"
 
 
 # -------------------------------------------------------------------- status
@@ -233,3 +246,62 @@ x = 1
 """)
     assert sections(prose) == ["One", "Two"], "the heading after the admonition survives"
     assert prose.count("```") % 2 == 0, "and the code fences are paired"
+
+
+# ------------------------------------------------- a self-test without headings
+
+
+def test_a_self_test_without_question_headings_is_still_read():
+    """Chapters 2 and 3 number nothing: they group their quizzes under
+    `## Exercise 1: ...`, many blocks to a heading. Walking by heading found
+    two questions where the page asks twenty-one, and matching the word
+    "Question" found none at all - both chapters reported an empty self-test
+    until 2.12.2026, and reported it as `questions: 0` rather than as a
+    failure, so nothing pointed at it."""
+    questions = parse_assessment(fixture("assessment-02-grouped.md"))
+    assert [q.number for q in questions] == [1, 2, 3]
+    assert [q.text for q in questions] == [
+        "French Drama Corpus",
+        "Polish Drama Corpus",
+        "Polish Drama Corpus",
+    ]
+    assert [q.kind for q in questions] == ["multiple_choice", "multiple_choice", "many_choice"]
+
+
+def test_a_grouped_question_carries_the_heading_it_sits_under():
+    """On its own, "Polish Drama Corpus" is not a question. What turns it into
+    one is the heading above it and the sentence under that, so both travel
+    with it - and the cell's own machinery (the fence, `:tags:`, the import
+    every cell repeats) does not."""
+    questions = parse_assessment(fixture("assessment-02-grouped.md"))
+    first, last = questions[0], questions[-1]
+    assert first.note.startswith("Exercise 1: Imported and In-House Corpora - ")
+    assert "built in-house" in first.note
+    assert last.note.startswith("Exercise 2: Selection Criteria in Corpus Building - ")
+    assert "primary selection criterion" in last.note
+    for question in questions:
+        assert "display_quiz" not in question.note
+        assert ":tags:" not in question.note
+        assert "```" not in question.note
+
+
+def test_two_questions_with_the_same_text_stay_two():
+    """The same corpus is asked about under both headings, and the answer
+    differs: imported-or-in-house in exercise 1, selection criterion in
+    exercise 2. Merging them by their text would drop a real question and
+    answer the remaining one wrongly half the time."""
+    questions = parse_assessment(fixture("assessment-02-grouped.md"))
+    polish = [q for q in questions if q.text == "Polish Drama Corpus"]
+    assert len(polish) == 2
+    assert [a.text for a in polish[0].answers] == ["imported", "in-house", "mixed"]
+    assert [a.text for a in polish[1].answers][0] == "language focus"
+    assert polish[0].note != polish[1].note
+
+
+def test_headings_still_win_where_the_page_has_them():
+    """The fallback must not take over a page that numbers its questions: the
+    API chapter mixes six multiple-choice questions with four hands-on
+    exercises, and only the heading walk sees the exercises at all."""
+    questions = parse_assessment(fixture("assessment-05.md"))
+    assert [q.number for q in questions] == list(range(1, 11))
+    assert sum(1 for q in questions if q.kind == "exercise") == 4

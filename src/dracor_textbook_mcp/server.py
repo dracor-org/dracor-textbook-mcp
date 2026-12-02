@@ -69,17 +69,21 @@ def _chapters() -> list[Chapter]:
 
 
 def _find(chapters: list[Chapter], wanted: str) -> Chapter:
-    """A chapter by number, slug or a piece of its title.
+    """A chapter by its designation, slug or a piece of its title.
 
     Forgiving on purpose: an agent that has just read a table of contents will
-    say "05", "5", "api" or the full slug, and none of those is wrong.
+    say "05", "5", "api" or the full slug, and none of those is wrong. The
+    appendix is designated "A", so the comparison is case-insensitive - "a"
+    used to fall through to the title search, where it matched every chapter
+    with an "a" in it and was refused as ambiguous.
     """
     text = str(wanted or "").strip().lower()
     if not text:
-        raise TextbookError("name a chapter: a number like 05, a slug, or a word from the title")
-    digits = text.lstrip("0") or "0"
+        raise TextbookError("name a chapter: a number like 05, a letter like A, a slug, or a word from the title")
+    key = text.lstrip("0") or "0"
     for chapter in chapters:
-        if (chapter.number.lstrip("0") or "0") == digits or chapter.slug.lower() == text:
+        designation = chapter.number.lower()
+        if (designation.lstrip("0") or "0") == key or chapter.slug.lower() == text:
             return chapter
     hits = [c for c in chapters if text in c.slug.lower() or text in c.title.lower()]
     if len(hits) == 1:
@@ -98,8 +102,11 @@ def _link(path: str) -> str:
 
     `docs/chapters/05-x.md` becomes `<site>/chapters/05-x.html`, which is how
     Jupyter Book serves it - verified against the live site rather than assumed.
-    `SITE` is configuration because the textbook is expected to move off GitHub
-    Pages onto dracor.org, and then this is one environment variable.
+    `SITE` is configuration, and that paid off: the textbook moved off GitHub
+    Pages onto textbook.dracor.org (Ingo, 2.12.2026) and only the default
+    changed. The path layout there is the same build and was checked again -
+    chapters, appendix and assessment pages all answer, and all 38 anchors of
+    chapter 5 still match the rendered page.
     """
     page = re.sub(r"\.md$", ".html", path.lstrip("/"))
     return f"{SITE}/{page}"
@@ -313,6 +320,11 @@ def get_question(chapter: str, number: int) -> dict:
         "question": question.text,
         "link": _link(found.assessment or found.path),
     }
+    # A grouped question is not self-contained - "Polish Drama Corpus" is a
+    # label, and the heading it sits under is what asks something about it. So
+    # the note travels with every kind of question, not only with an exercise.
+    if question.note:
+        answer["note"] = question.note
     if question.answers:
         answer["options"] = [
             {"label": chr(ord("A") + index), "text": option.text}
@@ -320,7 +332,6 @@ def get_question(chapter: str, number: int) -> dict:
         ]
         answer["expects"] = "one option label" if question.kind == "multiple_choice" else "one or more labels"
     else:
-        answer["note"] = question.note
         answer["expects"] = "code, or a description of what they would write"
     return answer
 

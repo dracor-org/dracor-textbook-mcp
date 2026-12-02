@@ -53,7 +53,7 @@ spec:
             - name: TEXTBOOK_SOURCE
               value: "https://raw.githubusercontent.com/dracor-org/dracor-textbook/main/docs"
             - name: TEXTBOOK_SITE
-              value: "https://dracor-org.github.io/dracor-textbook"
+              value: "https://textbook.dracor.org"
           resources:
             # ~110 MiB RSS measured after start; the cached book adds ~215 KB.
             # The LimitRange has no defaults, so both are required.

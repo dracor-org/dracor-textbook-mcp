@@ -21,6 +21,7 @@ NAMES = {
     "chapters/05-api-working-with-dracor-programmatically.md": "chapter-05.md",
     "chapters/02-corpus-building-in-dracor.md": "chapter-02.md",
     "assessment/05-api-working-with-dracor-assessment.md": "assessment-05.md",
+    "assessment/02-corpus-building-in-dracor-assessment.md": "assessment-02-grouped.md",
 }
 
 
@@ -146,3 +147,24 @@ def test_figures_come_with_their_caption_and_a_usable_url():
     one = next(i for i in figures["figures"] if i["name"] == "swaggerui-corpora-endpoint.png")
     assert one["alt"] and one["caption"]
     assert one["url"].endswith("/images/api/swaggerui-corpora-endpoint.png")
+
+
+def test_the_appendix_can_be_asked_for_by_its_letter():
+    """"A" is how the book designates it. Lower case too, because an agent
+    types what it reads and reads "A." in a title: "a" used to fall through to
+    the title search, match every chapter containing an "a", and be refused as
+    ambiguous."""
+    for wanted in ("A", "a"):
+        found = srv._find(srv._chapters(), wanted)
+        assert found.slug == "running-the-textbook-as-an-interactive-notebook"
+
+
+def test_a_grouped_self_test_arrives_with_its_questions():
+    """What `start_assessment` reports is what an agent believes. For chapters
+    2 and 3 it reported zero questions on a page with twenty-one."""
+    started = call(srv.start_assessment, chapter="02")
+    assert started["questions"] == 3
+    assert started["kinds"] == {"multiple_choice": 2, "many_choice": 1}
+    asked = call(srv.get_question, chapter="02", number=3)
+    assert "Exercise 2" in asked["note"]
+    assert "correct" not in json.dumps(asked), "a question must not carry its answer"

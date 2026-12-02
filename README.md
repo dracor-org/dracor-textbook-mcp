@@ -1,6 +1,6 @@
 # dracor-textbook-mcp
 
-MCP server over the [DraCor Textbook](https://dracor-org.github.io/dracor-textbook/):
+MCP server over the [DraCor Textbook](https://textbook.dracor.org/):
 its contents and the state of each chapter, chapter and section text, the
 figures, and the self-tests — run question by question, without giving the
 answers away.
@@ -44,7 +44,7 @@ A chapter is named however is convenient: `"05"`, `"5"`, `"api"`, or the slug.
 | Variable | Default | What it is |
 |---|---|---|
 | `TEXTBOOK_SOURCE` | `https://raw.githubusercontent.com/dracor-org/dracor-textbook/main/docs` | where the content is **read** |
-| `TEXTBOOK_SITE` | `https://dracor-org.github.io/dracor-textbook` | where a reader is **sent** |
+| `TEXTBOOK_SITE` | `https://textbook.dracor.org` | where a reader is **sent** |
 
 They are separate because the textbook is expected to move off GitHub Pages onto
 dracor.org. When it does, `TEXTBOOK_SITE` changes and nothing else: the mapping

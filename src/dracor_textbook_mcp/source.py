@@ -27,7 +27,7 @@ import requests
 import yaml
 
 DEFAULT_SOURCE = "https://raw.githubusercontent.com/dracor-org/dracor-textbook/main/docs"
-DEFAULT_SITE = "https://dracor-org.github.io/dracor-textbook"
+DEFAULT_SITE = "https://textbook.dracor.org"
 
 TIMEOUT = 20
 CACHE_SECONDS = 900
@@ -80,7 +80,7 @@ class Fetcher:
 
 @dataclass
 class Chapter:
-    number: str  # "05", taken from the file name, which is what orders the book
+    number: str  # "05" from the file name, or "A" for an appendix - see parse_toc
     slug: str  # "05-api-working-with-dracor-programmatically"
     path: str  # "chapters/05-api-...md"
     title: str  # from the table of contents, which is the editorial title
@@ -137,6 +137,28 @@ class Question:
 # ---------------------------------------------------------------------- parsing
 
 
+APPENDIX_LETTER = re.compile(r"^\s*(?P<letter>[A-Z])\.\s")
+
+
+def _designation(slug: str, title: str) -> str:
+    """How the book itself refers to this chapter: "05", or "A" for an appendix.
+
+    The number comes from the file name, which is what orders the book. An
+    appendix has none there, but the editors still give it a designation, in
+    the title: "A. Running the Textbook as an Interactive Notebook". Taking
+    the letter from there is reading the book's own label, not inventing one.
+
+    Without either, the designation is empty and the chapter can still be
+    reached by slug or title. That was the only way to reach the appendix
+    before (Ingo, 2.12.2026): every other tool wants a chapter and got "".
+    """
+    digits = re.match(r"(\d+)", slug)
+    if digits:
+        return digits.group(1)
+    letter = APPENDIX_LETTER.match(title)
+    return letter.group("letter") if letter else ""
+
+
 def parse_toc(text: str) -> list[Chapter]:
     """The book's own order, from `_toc.yml`.
 
@@ -164,7 +186,7 @@ def parse_toc(text: str) -> list[Chapter]:
                     break
             chapters.append(
                 Chapter(
-                    number=(re.match(r"(\d+)", slug).group(1) if re.match(r"(\d+)", slug) else ""),
+                    number=_designation(slug, str(entry.get("title", "") or "")),
                     slug=slug,
                     path=f"{file}.md",
                     title=str(entry.get("title", "") or slug),
@@ -317,6 +339,95 @@ REFERENCE = re.compile(
 EXECUTED = re.compile(r"Executed reference output:?\s*\n(?P<body>.*?)(?=\n#{2,3}[ \t]|\Z)", re.S)
 
 
+GROUP_HEADING = re.compile(r"^#{2,3}[ \t]+(?P<title>[^\n]+?)[ \t]*$", re.M)
+CELL_FENCE = re.compile(r"^[ \t]*(?:`{3,}|~{3,})", re.M)
+
+
+def _answers(raw: dict[str, Any]) -> list[Answer]:
+    return [
+        Answer(
+            text=str(option.get("answer", "")).strip(),
+            correct=bool(option.get("correct")),
+            feedback=str(option.get("feedback", "")).strip(),
+        )
+        for option in raw.get("answers", []) or []
+        if isinstance(option, dict)
+    ]
+
+
+def _group_note(text: str, position: int) -> str:
+    """The heading a quiz block sits under, plus the instruction below it.
+
+    Needed because a grouped question is not self-contained: the block asks
+    "Polish Drama Corpus" and the heading above it says what to do with that -
+    "Exercise 1: Imported and In-House Corpora", and under it "Determine if a
+    corpus has been imported, built in-house, or follows a mixed approach".
+    Handed over without that, the question cannot be answered.
+    """
+    heads = [match for match in GROUP_HEADING.finditer(text) if match.start() < position]
+    if not heads:
+        return ""
+    head = heads[-1]
+    # Only as far as the first code cell after the heading. Reading up to the
+    # quiz block itself looked equivalent and was not: the second block of a
+    # group has the whole first cell in front of it, so its note arrived with
+    # another question's answers and a `display_quiz(...)` line in it.
+    after = text[head.end() :]
+    fence = CELL_FENCE.search(after)
+    prose = []
+    for line in (after[: fence.start()] if fence else after).splitlines():
+        line = line.strip()
+        if not line or line.startswith(":"):
+            continue
+        prose.append(line)
+    title = head.group("title").strip()
+    instruction = " ".join(prose).strip()
+    return f"{title} - {instruction}" if instruction else title
+
+
+def _quizzes_in_order(text: str) -> list[Question]:
+    """Every quiz block of a page, numbered by the order it is asked in.
+
+    For a self-test that has no `## Question N` headings at all. Chapters 2
+    and 3 group many blocks under one heading - `## Exercise 1: Imported and
+    In-House Corpora` holds one block per corpus - so walking by heading finds
+    two questions where the page asks twenty-one, and matching the heading
+    *word* finds none, because it reads "Exercise" and not "Question". Both
+    chapters reported an empty self-test until this was noticed (2.12.2026);
+    `start_assessment` said `questions: 0` rather than failing, so nothing
+    pointed at it.
+
+    Blocks whose text repeats are kept apart, not merged: the same corpus is
+    asked about under two headings and the right answer differs. Four pairs in
+    chapter 2 read identically and are four separate questions.
+    """
+    out: list[Question] = []
+    for found in QUIZ_ASSIGNMENT.finditer(text):
+        literal = _balanced(text, found.end())
+        if not literal:
+            continue
+        try:
+            value = ast.literal_eval(literal)
+        except (ValueError, SyntaxError):
+            continue
+        if isinstance(value, dict):
+            value = [value]
+        note = _group_note(text, found.start())
+        for item in value if isinstance(value, list) else []:
+            if not (isinstance(item, dict) and item.get("question")):
+                continue
+            out.append(
+                Question(
+                    number=len(out) + 1,
+                    kind=str(item.get("type", "multiple_choice")),
+                    text=str(item["question"]).strip(),
+                    answers=_answers(item),
+                    note=note,
+                )
+            )
+    return out
+
+
 def parse_assessment(text: str) -> list[Question]:
     """Every question of one self-test, in the order the page asks them.
 
@@ -324,8 +435,13 @@ def parse_assessment(text: str) -> list[Question]:
     two: in the API chapter, questions 1 to 6 are multiple choice and 7 to 10
     are hands-on exercises with a reference solution. Parsing only the quiz
     blocks found six of ten and said nothing about the rest.
+
+    A page without any such heading is a different shape, not a broken one:
+    `_quizzes_in_order` handles it.
     """
     marks = list(QUESTION_HEADING.finditer(text))
+    if not marks:
+        return _quizzes_in_order(text)
     questions: list[Question] = []
     for index, mark in enumerate(marks):
         stop = marks[index + 1].start() if index + 1 < len(marks) else len(text)
@@ -335,21 +451,12 @@ def parse_assessment(text: str) -> list[Question]:
         quizzes = parse_quiz_literals(chunk)
         if quizzes:
             raw = quizzes[0]
-            answers = [
-                Answer(
-                    text=str(option.get("answer", "")).strip(),
-                    correct=bool(option.get("correct")),
-                    feedback=str(option.get("feedback", "")).strip(),
-                )
-                for option in raw.get("answers", []) or []
-                if isinstance(option, dict)
-            ]
             questions.append(
                 Question(
                     number=number,
                     kind=str(raw.get("type", "multiple_choice")),
                     text=str(raw.get("question", "")).strip(),
-                    answers=answers,
+                    answers=_answers(raw),
                 )
             )
             continue

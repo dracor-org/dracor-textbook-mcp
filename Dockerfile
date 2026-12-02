@@ -33,7 +33,7 @@ ENV TEXTBOOK_MCP_TRANSPORT=http \
     TEXTBOOK_MCP_HOST=0.0.0.0 \
     TEXTBOOK_MCP_PORT=8080 \
     TEXTBOOK_SOURCE=https://raw.githubusercontent.com/dracor-org/dracor-textbook/main/docs \
-    TEXTBOOK_SITE=https://dracor-org.github.io/dracor-textbook
+    TEXTBOOK_SITE=https://textbook.dracor.org
 
 RUN chgrp -R 0 /app && \
     chmod -R g=u /app
