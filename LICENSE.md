@@ -1,4 +1,4 @@
-# MIT License
+MIT License
 
 Copyright (c) 2026 DraCor
 
@@ -19,11 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-This licence covers **this software only**. The DraCor Textbook, which the
-server reads and quotes, is a separate work by its own authors and editors and
-is licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Text,
-figures and self-test questions delivered by this server belong to the book:
-cite the chapter, not this server. See `CITATION.cff` for both citations.

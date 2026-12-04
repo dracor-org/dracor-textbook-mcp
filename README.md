@@ -164,7 +164,8 @@ textbook it serves.
 
 The licence covers **this software only**. Everything the server delivers —
 chapter text, figures, self-test questions — belongs to the book and is CC BY
-4.0. Quote the chapter, not this server.
+4.0. Quote the chapter, not this server; [`NOTICE.md`](NOTICE.md) says it in
+full.
 
 ## Funding
 
