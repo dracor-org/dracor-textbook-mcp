@@ -31,8 +31,15 @@ class Local:
     """Stands in for the fetcher: the four files we keep as fixtures."""
 
     def text(self, path: str) -> str:
-        name = NAMES.get(path.lstrip("/"))
+        path = path.lstrip("/")
+        name = NAMES.get(path)
         if name is None:
+            # Chapters we keep no fixture for get a stub, so that a tool which
+            # reads the whole book (search) can be tested offline. Self-tests
+            # get nothing: an unmapped assessment path must fail loudly rather
+            # than quietly answer from somewhere else.
+            if path.startswith(("chapters/", "appendix/")):
+                return "# A chapter\n\n## 1. Overview\n\nNothing of interest here.\n"
             raise TextbookError(f"not a fixture: {path}")
         return (FIXTURES / name).read_text("utf-8")
 
@@ -240,3 +247,52 @@ def test_no_tool_hands_over_a_hidden_answer():
     # And on judging it does come out, which is the whole arrangement.
     judged = call(srv.judge_answer, chapter="03", number=1, part="exercise")
     assert "sort_values" in judged["reference_solution"]
+
+
+def test_the_glossary_is_a_tool_of_its_own():
+    """Preferred over search for "what is X": the authors' own wording, short
+    enough to quote, with the link to the chapter that defines it."""
+    exact = call(srv.glossary, term="corpus")
+    assert exact["match"] == "exact"
+    assert exact["entries"][0]["definition"].startswith("A corpus is a text collection")
+    assert exact["entries"][0]["link"].endswith("#glossary-entries")
+
+    partial = call(srv.glossary, term="encod")
+    assert partial["match"] == "partial"
+
+    everything = call(srv.glossary)
+    assert everything["count"] == len(everything["entries"]) == len(everything["terms"])
+    assert everything["terms"] == sorted(everything["terms"])
+
+    with pytest.raises(TextbookError) as exc:
+        call(srv.glossary, term="xanadu")
+    assert "no glossary entry" in str(exc.value)
+    assert "Corpus" in str(exc.value), "and it says what there is instead"
+
+
+def test_a_search_offers_the_definition_next_to_the_passages():
+    """Matched as sets of words: "what does HTR mean" has to find the entry
+    even though the question is not the term."""
+    found = call(srv.search_textbook, query="what does HTR mean")
+    assert [entry["term"] for entry in found["definitions"]] == ["HTR"]
+
+
+def test_exercise_sections_are_not_searched():
+    """They set tasks instead of explaining, and some carry their solution in a
+    dropdown. A question about EzDrama was answered with "Exercise 3:
+    Semi-Automatic Encoding with EzDrama" rather than with the section that
+    explains it."""
+    found = call(srv.search_textbook, query="imported in-house corpora")
+    sections = [hit["section"] for hit in found["hits"]]
+    assert not any(section.startswith("Exercise") for section in sections), sections
+    for hit in found["hits"]:
+        assert "French Drama Corpus was imported" not in hit["snippet"], "nor their solutions"
+
+
+def test_a_word_the_book_never_uses_is_named():
+    """So that an agent does not read an empty result as "the textbook has
+    nothing to say" and then answer from its own memory."""
+    found = call(srv.search_textbook, query="corpus xanadu")
+    assert found["missing"] == ["xanadu"]
+    assert found["searched_for"] == ["corpus", "xanadu"]
+    assert found["count"] >= 1, "the known word still finds its passages"

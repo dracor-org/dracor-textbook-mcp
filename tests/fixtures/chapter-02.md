@@ -170,6 +170,15 @@ Lecturers may select DraCor corpora not discussed in this chapter and ask their 
 
 Readers interested in general approaches to corpus building may read {cite:t}`schoech2017aufbau` as a beginner-friendly introduction. Those who would like to delve into “digital corpus archaeology”, i.e. investigating the history of a digital corpus, may consult {cite:t}`borner2024cls`.
 
+## Exercise 1: Imported and In-House Corpora
+
+Determine if a corpus has been imported, built in-house, or follows a mixed approach.
+
+```{admonition} Answer
+:class: solution dropdown
+The French Drama Corpus was imported.
+```
+
 ## 9. Glossary Entries
 
 | Term | Definition[^cb-definition-info] |

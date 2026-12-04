@@ -35,9 +35,17 @@ from .source import (
     one_section,
     parse_assessment,
     parse_chapter_meta,
+    is_glossary,
     parse_figures,
+    parse_glossary,
     parse_toc,
+    query_terms,
+    rank_passages,
     sections,
+    snippet,
+    split_passages,
+    term_forms,
+    terms,
     to_prose,
 )
 
@@ -51,7 +59,11 @@ mcp = FastMCP(
         "and an appendix A on running the book as an interactive notebook. "
         "Use it for how-does-DraCor-work questions - what a programmable corpus is, how corpora are "
         "built, TEI encoding, the front-end, the API, the infrastructure - and link the reader to the "
-        "chapter you used. It is teaching material written by named people, not a reference database: "
+        "chapter you used. Ask search_textbook in the words the person used; it ranks passages and "
+        "reports which of your words the book never uses, so read `missing` before concluding that "
+        "something is not covered. For \"what is X\" prefer glossary, which gives the authors' own "
+        "definition and the chapter it stands in. The textbook is in English. "
+        "It is teaching material written by named people, not a reference database: "
         "say which chapter an answer comes from, and mind a chapter marked draft. For the current "
         "state of a corpus or a play, this is the wrong source - ask the DraCor API instead. "
         "To run a self-test with somebody, call start_assessment, then get_question and judge_answer "
@@ -111,6 +123,44 @@ def _link(path: str) -> str:
     """
     page = re.sub(r"\.md$", ".html", path.lstrip("/"))
     return f"{SITE}/{page}"
+
+
+EXERCISE_SECTION = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)*\.?\s*)?(?:Exercise|Aufgabe|Question|Frage|Self-Test|Self test|Assessment|Quiz)\b",
+    re.I,
+)
+
+
+def _glossary() -> list[dict[str, Any]]:
+    """Every defined term of the book, with the chapter that defines it.
+
+    Five chapters carry a glossary and they overlap: "encoding", "LLM" and
+    "Python" are defined in both chapter 2 and chapter 3, in the same words.
+    Identical definitions are reported once, with every chapter that gives
+    them, because "which chapter says this" is the question a reader has next.
+    """
+    seen: dict[tuple[str, str], dict[str, Any]] = {}
+    for chapter in _chapters():
+        prose = to_prose(_fetch.text(chapter.path))
+        section = next((title for title, _ in split_passages(prose) if is_glossary(title)), "")
+        for term, definition in parse_glossary(prose):
+            key = (term.strip().lower(), definition)
+            entry = seen.get(key)
+            if entry:
+                entry["chapters"].append(chapter.number)
+                continue
+            seen[key] = {
+                "term": term,
+                "definition": definition,
+                "chapters": [chapter.number],
+                "section": section,
+                "link": (
+                    f"{_link(chapter.path)}#{anchor(section)}"
+                    if section and anchor(section)
+                    else _link(chapter.path)
+                ),
+            }
+    return list(seen.values())
 
 
 def _questions(chapter: Chapter) -> list[Question]:
@@ -252,40 +302,140 @@ def read_chapter(chapter: str, section: str = "") -> dict:
 
 @mcp.tool
 def search_textbook(query: str, limit: int = 8) -> dict:
-    """Where in the textbook something is discussed.
+    """Where in the textbook something is discussed, best passages first.
 
-    A plain text search over every chapter. Returns the chapter, the section the
-    hit sits in, a snippet and the link - enough to decide what to read, and
-    enough to answer a short question without reading a whole chapter.
+    Ask it the way a person asked you - several words, no quoting, no operators.
+    Each word is searched for separately and the passages are ranked, so
+    "how are plays encoded in TEI" finds the encoding chapter even though that
+    sentence appears nowhere in the book.
+
+    A hit is one section of one chapter, with its heading, a snippet and a link
+    that jumps to that heading. Read it with `read_chapter(chapter, section)` -
+    the `section` in the answer is exactly what that expects.
+
+    **Read `missing` before you conclude anything.** It lists the words of the
+    query that occur nowhere in the book. Few hits with nothing missing means
+    the book is thin on the subject; a word in `missing` usually means it is
+    called something else here - try the glossary in chapter 6, or
+    `textbook_contents()`. An empty result is not evidence that the textbook
+    has nothing to say, and must not be reported as if it were.
+
+    The self-tests are deliberately not searched: their pages carry the
+    questions and their solutions, and finding those here would hand over what
+    `get_question` is careful to withhold.
     """
     needle = str(query or "").strip()
     if len(needle) < 3:
         raise TextbookError("give at least three characters to search for")
-    pattern = re.compile(re.escape(needle), re.I)
-    hits: list[dict[str, Any]] = []
+    wanted = query_terms(needle)
+    if not wanted:
+        raise TextbookError(f"nothing to search for in {needle!r}")
+
+    passages: list[tuple[str, str, str]] = []
+    where: list[Chapter] = []
     for chapter in _chapters():
         prose = to_prose(_fetch.text(chapter.path))
-        heading = ""
-        for line in prose.splitlines():
-            if line.startswith("#"):
-                heading = line.lstrip("# ").strip()
-            if pattern.search(line):
-                hits.append(
-                    {
-                        "chapter": chapter.number,
-                        "title": chapter.title,
-                        "section": heading,
-                        "snippet": " ".join(line.split())[:300],
-                        "link": (
-                            f"{_link(chapter.path)}#{anchor(heading)}"
-                            if heading and anchor(heading)
-                            else _link(chapter.path)
-                        ),
-                    }
-                )
-                if len(hits) >= int(limit):
-                    return {"query": needle, "count": len(hits), "hits": hits, "cut": True}
-    return {"query": needle, "count": len(hits), "hits": hits, "cut": False}
+        for heading, body in split_passages(prose):
+            # Exercise sections are skipped, as the self-test pages are: they
+            # set tasks instead of explaining, some carry their solution in a
+            # dropdown, and a question about EzDrama was answered with
+            # "Exercise 3: Semi-Automatic Encoding with EzDrama" rather than
+            # with the section that explains it (Ingo, 4.12.2026). Six such
+            # sections exist, in chapters 2 and 3.
+            if EXERCISE_SECTION.match(heading or ""):
+                continue
+            passages.append((chapter.number, heading, body))
+            where.append(chapter)
+
+    scored = rank_passages(passages, needle)
+    found: set[str] = set()
+    for _score, index, matched in scored:
+        found.update(matched)
+
+    top = scored[: max(1, int(limit))]
+    hits = []
+    for score, index, matched in top:
+        number, heading, body = passages[index]
+        chapter = where[index]
+        hits.append(
+            {
+                "chapter": number,
+                "title": chapter.title,
+                "section": heading,
+                "matched": matched,
+                "score": round(score, 3),
+                "snippet": snippet(body, matched),
+                "link": (
+                    f"{_link(chapter.path)}#{anchor(heading)}"
+                    if heading and anchor(heading)
+                    else _link(chapter.path)
+                ),
+            }
+        )
+    # The book's own definition beats a ranked paragraph for "what is X", so it
+    # is offered next to the hits rather than buried among them.
+    # Matched as sets of words, not as strings: "what is a co-occurrence
+    # network" must find the entry "Co-occurrence network", and tokenising
+    # splits the hyphen on one side only.
+    asked = set(terms(needle)) | set(wanted)
+    definitions = [
+        entry
+        for entry in _glossary()
+        if any(
+            (words := set(terms(form))) and words <= asked
+            for form in term_forms(entry["term"])
+        )
+    ]
+    reply: dict[str, Any] = {
+        "query": needle,
+        "searched_for": wanted,
+        "missing": [word for word in wanted if word not in found],
+        "count": len(hits),
+        "more": max(0, len(scored) - len(top)),
+        "hits": hits,
+    }
+    if definitions:
+        reply["definitions"] = definitions
+    return reply
+
+
+@mcp.tool
+def glossary(term: str = "") -> dict:
+    """The terms the textbook defines itself, with the chapter that defines them.
+
+    Without `term`, every entry - 74 of them across five chapters, which is a
+    short read and a good way to learn what this book calls things. With a
+    `term`, the entries whose name matches: the abbreviation or the words
+    behind it ("API" or "Application Programming Interface"), with or without
+    the grammatical "(to)", and a partial name as a fallback.
+
+    Prefer this over `search_textbook` for "what is X" and "what does X mean".
+    It is the authors' own wording, short enough to quote, and it comes with
+    the link to the chapter that defines it. Where a term is defined in two
+    chapters in the same words, both are named.
+    """
+    entries = _glossary()
+    wanted = str(term or "").strip().lower()
+    if not wanted:
+        return {
+            "count": len(entries),
+            "terms": sorted(entry["term"] for entry in entries),
+            "entries": sorted(entries, key=lambda entry: entry["term"].lower()),
+        }
+    exact = [entry for entry in entries if wanted in term_forms(entry["term"])]
+    if exact:
+        return {"term": term, "count": len(exact), "entries": exact, "match": "exact"}
+    partial = [
+        entry
+        for entry in entries
+        if any(wanted in form for form in term_forms(entry["term"]))
+    ]
+    if partial:
+        return {"term": term, "count": len(partial), "entries": partial, "match": "partial"}
+    raise TextbookError(
+        f"no glossary entry for {term!r}. The textbook defines: "
+        + ", ".join(sorted(entry["term"] for entry in entries))
+    )
 
 
 @mcp.tool

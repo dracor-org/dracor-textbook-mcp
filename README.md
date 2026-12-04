@@ -63,7 +63,8 @@ agent's number eight.
 | `textbook_contents()` | the chapters in editorial order, with authors, version, review status, whether a chapter is a draft, and whether it has a self-test |
 | `chapter_sections(chapter)` | the headings of one chapter, to pick before reading |
 | `read_chapter(chapter, section?)` | the text, as readable Markdown — directives unwrapped, cell tags dropped |
-| `search_textbook(query)` | where something is discussed: chapter, section, snippet, link |
+| `search_textbook(query)` | ranked full-text search: chapter, section, snippet, link, and which words the book never uses |
+| `glossary(term?)` | the 74 terms the textbook defines itself, with the chapter that defines them |
 | `chapter_figures(chapter)` | the figures, each with its `alt` text, caption and a URL to link |
 | `start_assessment(chapter)` | how many questions and exercises, and of what kind — **no questions, no answers** |
 | `get_question(chapter, n, part?)` | one question with its options — **without the solution** |
@@ -71,6 +72,24 @@ agent's number eight.
 | `refresh()` | read the book again rather than from the last quarter of an hour |
 
 A chapter is named however is convenient: `"05"`, `"5"`, `"api"`, or the slug.
+
+### How retrieval works
+
+Search is ranked (BM25) over **sections**, not lines, in the standard library —
+the whole book is some 200 kB, so there is nothing to index. Each word of the
+query is searched for separately, a word in a heading counts for more than one
+in passing, and the whole query as a phrase doubles a passage's score. The
+answer's `section` is exactly what `read_chapter(chapter, section)` takes, so a
+hit can be followed without guessing.
+
+Two things are deliberately **not** searched: the self-test pages, and the
+`Exercise` sections inside chapters. They set tasks rather than explain, and
+some carry their solution in a dropdown — finding those here would hand over
+what `get_question` is careful to withhold.
+
+And an empty result says so explicitly. `missing` lists the words of the query
+that occur nowhere in the book, because "no hits" read as "the book does not
+cover this" is how a server built to prevent invention ends up inviting it.
 
 ## Two addresses, on purpose
 

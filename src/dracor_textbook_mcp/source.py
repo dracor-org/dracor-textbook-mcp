@@ -17,6 +17,8 @@ agent has ever produced keeps the same shape.
 from __future__ import annotations
 
 import ast
+import collections
+import math
 import re
 import unicodedata
 import time
@@ -711,6 +713,222 @@ def one_section(prose: str, wanted: str) -> str | None:
         if offset > start[0] and level <= start[1]:
             return prose[start[0] : offset].strip() + "\n"
     return prose[start[0] :].strip() + "\n"
+
+# --------------------------------------------------------------------- search
+# A ranked full-text search over the book, in the standard library. The whole
+# textbook is some 200 kB of prose, so there is nothing to index: splitting,
+# counting and ranking per query costs milliseconds against a fetcher that
+# caches for fifteen minutes.
+#
+# What this replaces: the first search escaped the query and looked for it as a
+# literal string inside single lines. Single words worked, two words almost
+# never - "Metrics Service" found five passages, "metrics service network"
+# none, although the Metrics Service has its own paragraph. Seven of ten
+# realistic questions returned nothing (measured 4.12.2026), and nothing reads
+# to an agent like "the book does not cover this", which is how a server built
+# to stop invention ends up inviting it.
+
+WORD = re.compile(r"[^\W_]+", re.UNICODE)
+# Function words only. Deliberately short: "play", "corpus", "text", "network"
+# and "character" are terms of art here, and a borrowed stopword list would
+# have thrown half the subject matter away.
+STOPWORDS = frozenset(
+    """a an the and or but if then than that this these those of in on at to from by for with
+    about into over after is are was were be been being do does did doing have has had having
+    can could should would may might must will shall i you he she it we they them his her its
+    their our your what which who whom how why when where all any both each more most other
+    some such no nor not only own same so too very s t just don now as up out off above below
+    again further once here there also one two many much""".split()
+)
+
+
+def terms(text: str) -> list[str]:
+    """The words of a query or a passage, lowercased, function words dropped.
+
+    Stopwords are dropped from the query, not from the passages: a passage's
+    length is part of the ranking and shortening it would distort that.
+    """
+    return [word.lower() for word in WORD.findall(text or "")]
+
+
+def query_terms(query: str) -> list[str]:
+    """The words worth searching for, in order, without repetition.
+
+    If a query is nothing but function words, they are kept - better to search
+    for "how" than to search for nothing.
+    """
+    words = terms(query)
+    wanted = [word for word in words if word not in STOPWORDS and len(word) > 1]
+    out: list[str] = []
+    for word in wanted or words:
+        if word not in out:
+            out.append(word)
+    return out
+
+
+def split_passages(prose: str) -> list[tuple[str, str]]:
+    """`(heading, the text under it)`, one entry per heading.
+
+    A passage ends at the next heading of any level, which makes the leaves of
+    the outline the unit of retrieval: that is the size a person wants to be
+    sent to, and `read_chapter(chapter, section)` can fetch exactly it. Text
+    before the first heading is carried under an empty heading rather than
+    dropped.
+    """
+    marks = headings(prose)
+    if not marks:
+        return [("", prose)] if prose.strip() else []
+    out: list[tuple[str, str]] = []
+    if marks[0][0] > 0 and prose[: marks[0][0]].strip():
+        out.append(("", prose[: marks[0][0]]))
+    for index, (offset, _level, title) in enumerate(marks):
+        stop = marks[index + 1][0] if index + 1 < len(marks) else len(prose)
+        out.append((title, prose[offset:stop]))
+    return out
+
+
+def _bm25(hits: int, length: int, average: float, documents: int, having: int) -> float:
+    """One term's contribution to one passage's score. Textbook BM25.
+
+    `k1` controls how fast repetition stops helping, `b` how much a long
+    passage is penalised for its length. The defaults are the usual ones and
+    there is no tuning here worth the name - with seven chapters, honest
+    ranking comes from counting the right unit, not from fitted constants.
+    """
+    if not hits:
+        return 0.0
+    k1, b = 1.5, 0.75
+    idf = math.log(1 + (documents - having + 0.5) / (having + 0.5))
+    norm = hits * (k1 + 1) / (hits + k1 * (1 - b + b * length / (average or 1)))
+    return idf * norm
+
+
+def rank_passages(
+    passages: list[tuple[str, str, str]], query: str
+) -> list[tuple[float, int, list[str]]]:
+    """Score `(chapter, heading, text)` passages against a query.
+
+    Returns `(score, index, matched terms)` for every passage that matched at
+    all, best first. Three things count beyond plain BM25:
+
+    - a term in the heading, counted as if it occurred three more times in the
+      body: a section called "The Components" is what a question about
+      components wants, even if the word falls once there and five times in a
+      paragraph elsewhere;
+    - the whole query as a phrase, which doubles the score - someone searching
+      for "programmable corpus" means the pair;
+    - how many distinct terms matched, as the first tie-breaker, so a passage
+      with two of three words beats one that repeats a single word.
+    """
+    wanted = query_terms(query)
+    if not wanted:
+        return []
+    bodies = [terms(text) for _chapter, _heading, text in passages]
+    heads = [terms(heading) for _chapter, heading, _text in passages]
+    lengths = [len(body) for body in bodies]
+    average = sum(lengths) / len(lengths) if lengths else 0.0
+    counts = [collections.Counter(body) for body in bodies]
+    head_counts = [collections.Counter(head) for head in heads]
+    having = {
+        word: sum(1 for index in range(len(passages)) if counts[index][word] or head_counts[index][word])
+        for word in wanted
+    }
+    phrase = " ".join(terms(query))
+    scored: list[tuple[float, int, list[str]]] = []
+    for index, (_chapter, _heading, text) in enumerate(passages):
+        matched = [w for w in wanted if counts[index][w] or head_counts[index][w]]
+        if not matched:
+            continue
+        total = 0.0
+        for word in wanted:
+            hits = counts[index][word] + 3 * head_counts[index][word]
+            total += _bm25(hits, lengths[index], average, len(passages), having[word] or 1)
+        if len(wanted) > 1 and phrase in " ".join(bodies[index]):
+            total *= 2
+        scored.append((total, index, matched))
+    scored.sort(key=lambda row: (-len(row[2]), -row[0], row[1]))
+    return scored
+
+
+def snippet(text: str, wanted: list[str], width: int = 320) -> str:
+    """A window of the passage around the first term that occurs in it."""
+    flat = " ".join(text.split())
+    lowered = flat.lower()
+    where = min(
+        (lowered.find(word) for word in wanted if lowered.find(word) >= 0),
+        default=0,
+    )
+    start = max(0, where - width // 3)
+    cut = flat[start : start + width]
+    return ("…" if start else "") + cut + ("…" if start + width < len(flat) else "")
+
+
+# ------------------------------------------------------------------- glossary
+# Five chapters end in a "Glossary Entries" section, and each is a Markdown
+# table of `| Term | Definition |`. That is the book defining its own
+# vocabulary, which is exactly what a question of the form "what is X" wants
+# and what a ranked passage can only approximate. Ingo asked for it to be used
+# (4.12.2026).
+
+GLOSSARY_TITLE = re.compile(r"glossary", re.I)
+TABLE_ROW = re.compile(r"^[ \t]*\|(?P<cells>.+)\|[ \t]*$")
+FOOTNOTE = re.compile(r"\[\^[^\]]+\]")
+RULE_ROW = re.compile(r"^[\s|:-]+$")
+
+
+def is_glossary(title: str) -> bool:
+    return bool(GLOSSARY_TITLE.search(title or ""))
+
+
+def parse_glossary(prose: str) -> list[tuple[str, str]]:
+    """`(term, definition)` from every glossary table of a chapter.
+
+    The header row and the `| --- |` rule are skipped, and the footnote markers
+    the authors put on the "Definition" header are stripped. A term may name
+    several forms - "(to) mark up / markup" - and is kept whole here; splitting
+    it is the business of looking a term up, not of reading the table.
+    """
+    out: list[tuple[str, str]] = []
+    for title, body in split_passages(prose):
+        if not is_glossary(title):
+            continue
+        for line in body.splitlines():
+            found = TABLE_ROW.match(line)
+            if not found or RULE_ROW.match(line):
+                continue
+            cells = [FOOTNOTE.sub("", cell).strip() for cell in found.group("cells").split("|")]
+            if len(cells) < 2 or not cells[0] or not cells[1]:
+                continue
+            if cells[0].lower() == "term" and cells[1].lower().startswith("definition"):
+                continue
+            out.append((cells[0], " ".join(cells[1].split())))
+    return out
+
+
+def term_forms(term: str) -> list[str]:
+    """The ways a glossary term can be written, for matching a query against it.
+
+    "(to) mark up / markup" is looked up as "mark up" and as "markup";
+    "API (Application Programming Interface)" as both the abbreviation and the
+    words. Lowercased, because nobody types a glossary's capitalisation.
+    """
+    forms = {term.strip().lower()}
+    for part in re.split(r"\s*/\s*", term):
+        part = part.strip()
+        if not part:
+            continue
+        forms.add(part.lower())
+        forms.add(re.sub(r"^\(to\)\s*", "", part).strip().lower())
+        # A parenthesis at the start is a grammatical marker - "(to) mark up" -
+        # and not another name for the thing; taking it as one made "to" a
+        # glossary term. Only a parenthesis after the word is an alias, as in
+        # "API (Application Programming Interface)".
+        inside = re.search(r"(?<!^)\(([^)]+)\)", part)
+        if inside:
+            forms.add(inside.group(1).strip().lower())
+            forms.add(re.sub(r"\s*\([^)]*\)", "", part).strip().lower())
+    return sorted(form for form in forms if form)
+
 
 # ------------------------------------------------------------------ figures
 

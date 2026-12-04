@@ -13,6 +13,11 @@ import pytest
 
 from dracor_textbook_mcp.source import (
     figure_source_path,
+    parse_glossary,
+    query_terms,
+    rank_passages,
+    split_passages,
+    term_forms,
     one_section,
     parse_assessment,
     parse_chapter_meta,
@@ -416,3 +421,107 @@ def test_the_question_that_remains_is_still_a_question():
     matching = next(q for q in items if q.number == 1 and q.part == "question")
     assert "Match each component of the DraCor system" in matching.text
     assert len(matching.text.split()) >= 8
+
+
+# ------------------------------------------------------------------- search
+
+
+def test_a_question_finds_the_section_even_as_a_sentence():
+    """What the first search could not do. It escaped the query and looked for
+    it as a literal string inside single lines: "Metrics Service" found five
+    passages, "metrics service network" none, although the Metrics Service has
+    its own paragraph. Seven of ten realistic questions returned nothing."""
+    passages = [
+        ("05", "From Front-end URL to API URL", "The DraCor API returns JSON. The base URL is /api/v1/."),
+        ("06", "4.2. The Components", "The Metrics Service calculates the network metrics of each play."),
+        ("03", "4.3.3. Semi-Automatic Encoding", "TEI encoding marks up a speaker with the who attribute."),
+        ("01", "1. Overview", "An introduction without any of those words in it."),
+    ]
+    for query, expected in (
+        ("metrics service network", "4.2. The Components"),
+        ("API base URL", "From Front-end URL to API URL"),
+        ("how are speakers encoded in TEI", "4.3.3. Semi-Automatic Encoding"),
+    ):
+        ranked = rank_passages(passages, query)
+        assert ranked, f"{query!r} found nothing"
+        assert passages[ranked[0][1]][1] == expected, f"{query!r} ranked the wrong passage first"
+
+
+def test_a_heading_counts_for_more_than_a_passing_mention():
+    """A section called "The Components" is what a question about components
+    wants, even where another passage says the word more often."""
+    passages = [
+        ("06", "4.2. DraCor as a System: The Components", "It is put together from several parts."),
+        ("01", "1. Overview", "components components components, in passing, about something else"),
+    ]
+    ranked = rank_passages(passages, "components")
+    assert passages[ranked[0][1]][1].endswith("The Components")
+
+
+def test_the_whole_query_as_a_phrase_wins():
+    """Someone searching for "programmable corpus" means the pair."""
+    passages = [
+        ("01", "A", "DraCor provides programmable drama corpora, a programmable corpus in the full sense."),
+        ("02", "B", "A corpus is programmable only if somebody programmed it; corpus, corpus, programmable."),
+    ]
+    ranked = rank_passages(passages, "programmable corpus")
+    assert passages[ranked[0][1]][2].startswith("DraCor provides")
+
+
+def test_what_the_book_does_not_contain_is_said_and_not_implied():
+    """The failure that made the old search dangerous: an empty result reads
+    like "the book does not cover this", and an agent then answers from its own
+    memory - which is the thing this server exists to prevent. A word the book
+    never uses is named instead of silently dropped."""
+    passages = [("01", "Overview", "DraCor provides programmable drama corpora.")]
+    ranked = rank_passages(passages, "programmable xanadu")
+    assert ranked, "a query with one unknown word still finds the known one"
+    assert ranked[0][2] == ["programmable"], "and reports which word it matched"
+    assert rank_passages(passages, "xanadu bibliothek") == [], "nothing known, nothing claimed"
+
+
+def test_function_words_alone_still_search():
+    """`query_terms` drops "how" and "many" - but if that is all there is,
+    searching for them beats searching for nothing."""
+    assert query_terms("how many plays in GerDraCor") == ["plays", "gerdracor"]
+    assert query_terms("how many") == ["how", "many"]
+    assert query_terms("the and of") == ["the", "and", "of"]
+
+
+def test_a_passage_is_a_section_and_can_be_read_back():
+    """The unit of retrieval is the unit `read_chapter(chapter, section)`
+    takes, so a hit can be followed without guessing."""
+    prose = to_prose(fixture("chapter-05.md"))
+    found = split_passages(prose)
+    titles = [title for title, _ in found if title]
+    assert titles == [t for t in sections(prose)], "every heading, in order"
+    for title, body in found:
+        if title:
+            assert one_section(prose, title) is not None, f"{title!r} cannot be read back"
+            assert body.lstrip().startswith("#"), "a passage starts at its own heading"
+
+
+# ----------------------------------------------------------------- glossary
+
+
+def test_the_glossary_tables_are_read_as_terms_and_definitions():
+    """Five chapters end in a `| Term | Definition |` table. That is the book
+    defining its own vocabulary, which is what a "what is X" question wants and
+    what a ranked paragraph can only approximate."""
+    entries = dict(parse_glossary(to_prose(fixture("chapter-02.md"))))
+    assert "Corpus" in entries
+    assert entries["Corpus"].startswith("A corpus is a text collection")
+    assert "HTML" in entries and "HTR" in entries
+    assert "Term" not in entries, "the header row is not an entry"
+    assert not any(set(term) <= set("-| :") for term in entries), "nor is the rule row"
+    assert "[^" not in " ".join(entries), "the footnote marker on the header is stripped"
+
+
+def test_a_term_is_found_under_every_name_it_has():
+    """Nobody types a glossary's capitalisation, and the book writes a term
+    with its grammar attached."""
+    assert "markup" in term_forms("(to) mark up / markup")
+    assert "mark up" in term_forms("(to) mark up / markup")
+    assert "to" not in term_forms("(to) mark up / markup"), "a leading (to) is grammar, not a name"
+    forms = term_forms("API (Application Programming Interface)")
+    assert "api" in forms and "application programming interface" in forms
