@@ -22,6 +22,7 @@ NAMES = {
     "chapters/02-corpus-building-in-dracor.md": "chapter-02.md",
     "assessment/05-api-working-with-dracor-assessment.md": "assessment-05.md",
     "assessment/02-corpus-building-in-dracor-assessment.md": "assessment-02-grouped.md",
+    "assessment/06-infrastructure-assessment.md": "assessment-05-two-parts.md",
 }
 
 
@@ -168,3 +169,48 @@ def test_a_grouped_self_test_arrives_with_its_questions():
     asked = call(srv.get_question, chapter="02", number=3)
     assert "Exercise 2" in asked["note"]
     assert "correct" not in json.dumps(asked), "a question must not carry its answer"
+
+
+def test_an_exercise_is_reached_by_the_number_the_page_prints():
+    """Two sequences numbered from one each: "Exercise 1" and "Question 1" are
+    different items with the same number. A single running number would have
+    made the page's "Exercise 1" into the agent's number 3, so that the agent
+    and the person with the page open would be naming different things."""
+    started = call(srv.start_assessment, chapter="06")
+    assert started["questions"] == 2
+    assert started["exercises"] == 2
+    assert started["labels"] == ["Question 1", "Question 2", "Exercise 1", "Exercise 2"]
+    assert "part='exercise'" in started["how_to_run_it"]
+
+    asked = call(srv.get_question, chapter="06", number=1, part="exercise")
+    assert asked["label"] == "Exercise 1"
+    assert asked["part"] == "exercise"
+    assert "front-end URL" in asked["question"]
+
+    same_number = call(srv.get_question, chapter="06", number=1)
+    assert same_number["label"] == "Question 1"
+    assert same_number["question"] != asked["question"]
+
+
+def test_asking_for_a_part_that_is_not_there_says_what_is():
+    """An empty self-test and a wrong number are different mistakes, and a
+    plural or a capital is not a mistake at all."""
+    with pytest.raises(TextbookError) as exc:
+        call(srv.get_question, chapter="06", number=9, part="exercise")
+    assert "exercise 1 to 2" in str(exc.value)
+
+    with pytest.raises(TextbookError) as exc:
+        call(srv.get_question, chapter="06", number=1, part="riddle")
+    assert "'question' or 'exercise'" in str(exc.value)
+
+    for spelling in ("Exercises", "EXERCISE", " exercise "):
+        assert call(srv.get_question, chapter="06", number=1, part=spelling)["label"] == "Exercise 1"
+
+
+def test_judging_an_exercise_without_a_solution_says_so():
+    """Rather than returning an empty `reference_solution` and a note that
+    implies there is one."""
+    judged = call(srv.judge_answer, chapter="06", number=1, part="exercise")
+    assert judged["reference_solution"] == ""
+    assert "no reference solution" in judged["note"]
+    assert "correct" not in judged, "there is nothing to be right about here"

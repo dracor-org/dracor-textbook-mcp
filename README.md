@@ -49,6 +49,13 @@ could not help knowing the answer — it would be in its context — so it is no
 sent. For the hands-on exercises this mirrors the book, where the reference
 solution sits in a dropdown.
 
+A self-test may run **two sequences**, and each is numbered from one as the page
+numbers it: the API chapter asks `Question 1` to `Question 7` and then sets
+`Exercise 1` to `Exercise 3`. `part` picks the sequence, so the number an agent
+says out loud is the number the person sees on the page — the alternative, one
+running count to ten, would have turned the page's "Exercise 1" into the
+agent's number eight.
+
 ## Tools
 
 | Tool | What it answers |
@@ -58,9 +65,9 @@ solution sits in a dropdown.
 | `read_chapter(chapter, section?)` | the text, as readable Markdown — directives unwrapped, cell tags dropped |
 | `search_textbook(query)` | where something is discussed: chapter, section, snippet, link |
 | `chapter_figures(chapter)` | the figures, each with its `alt` text, caption and a URL to link |
-| `start_assessment(chapter)` | how many questions and of what kind — **no questions, no answers** |
-| `get_question(chapter, n)` | one question with its options — **without the solution** |
-| `judge_answer(chapter, n, choice)` | right or wrong, the authors' feedback, and for an exercise the reference solution |
+| `start_assessment(chapter)` | how many questions and exercises, and of what kind — **no questions, no answers** |
+| `get_question(chapter, n, part?)` | one question with its options — **without the solution** |
+| `judge_answer(chapter, n, choice, part?)` | right or wrong, the authors' feedback, and for an exercise the reference solution |
 | `refresh()` | read the book again rather than from the last quarter of an hour |
 
 A chapter is named however is convenient: `"05"`, `"5"`, `"api"`, or the slug.

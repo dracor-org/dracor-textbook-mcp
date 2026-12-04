@@ -305,3 +305,48 @@ def test_headings_still_win_where_the_page_has_them():
     questions = parse_assessment(fixture("assessment-05.md"))
     assert [q.number for q in questions] == list(range(1, 11))
     assert sum(1 for q in questions if q.kind == "exercise") == 4
+
+
+# --------------------------------------------- a self-test that runs two parts
+
+
+def test_both_sequences_of_a_self_test_are_read():
+    """The API chapter asks `## Question 1` to 7 and then sets `## Exercise 1`
+    to 3 - hands-on tasks, numbered from one again. Walking only the first word
+    lost all three of them: `start_assessment` reported seven questions on a
+    page that sets ten things to do."""
+    items = parse_assessment(fixture("assessment-05-two-parts.md"))
+    assert [(q.part, q.number) for q in items] == [
+        ("question", 1),
+        ("question", 2),
+        ("exercise", 1),
+        ("exercise", 2),
+    ]
+    assert [q.label for q in items] == ["Question 1", "Question 2", "Exercise 1", "Exercise 2"]
+
+
+def test_a_chunk_ends_at_the_next_heading_of_either_sequence():
+    """Question 2 must not swallow Exercise 1. If the walk only knew about
+    `## Question N`, the last question would run to the end of the page and
+    arrive with two exercises inside it."""
+    items = parse_assessment(fixture("assessment-05-two-parts.md"))
+    second = next(q for q in items if q.part == "question" and q.number == 2)
+    assert "Exercise 1" not in second.text
+    assert "front-end URL" not in second.text
+    first_exercise = next(q for q in items if q.part == "exercise" and q.number == 1)
+    assert "Exercise 2" not in first_exercise.text
+    assert "status code" in first_exercise.text, "the follow-up question belongs to the exercise"
+
+
+def test_an_exercise_without_a_reference_solution_does_not_promise_one():
+    """These three are "run this, then change it and see". The note used to say
+    the reference solution is revealed on judging, which would have an agent
+    announce something that then arrives empty."""
+    items = parse_assessment(fixture("assessment-05-two-parts.md"))
+    for exercise in (q for q in items if q.part == "exercise"):
+        assert exercise.reference == ""
+        assert "no reference solution" in exercise.note
+    with_solution = parse_assessment(fixture("assessment-05.md"))
+    solved = [q for q in with_solution if q.reference]
+    assert solved, "the October page did carry reference solutions"
+    assert "revealed on judging" in solved[0].note

@@ -125,13 +125,20 @@ class Answer:
 
 @dataclass
 class Question:
-    number: int
-    kind: str  # "multiple_choice", "many_choice", "numeric", "task"
+    number: int  # the number the page itself gives it, within its own sequence
+    kind: str  # "multiple_choice", "many_choice", "numeric", "exercise"
     text: str
     answers: list[Answer] = field(default_factory=list)
     note: str = ""
     reference: str = ""  # an exercise's reference solution, revealed on judging
     executed: str = ""  # and what running it prints
+    # Which of the page's two sequences this belongs to, and what the page
+    # calls it. The API chapter numbers "Question 1" to "Question 7" and then
+    # starts again at "Exercise 1", so a single running number would disagree
+    # with the page a person is looking at: its "Exercise 1" would be the
+    # agent's number 8 (Ingo, 4.12.2026).
+    part: str = "question"  # "question" or "exercise"
+    label: str = ""  # "Question 3", "Exercise 1", or "" where the page gives none
 
 
 # ---------------------------------------------------------------------- parsing
@@ -328,6 +335,14 @@ def parse_quiz_literals(text: str) -> list[dict[str, Any]]:
 
 
 QUESTION_HEADING = re.compile(r"^#{2,3}[ \t]*(?:Question|Frage)[ \t]*(?P<number>\d+)[^\n]*$", re.M)
+# The same, for either word. A self-test may run two sequences: the API
+# chapter asks "Question 1" to "Question 7" and then sets "Exercise 1" to
+# "Exercise 3", hands-on tasks with a reference solution. Walking only the
+# first word lost all three of them (found by the textbook session, 4.12.2026).
+ITEM_HEADING = re.compile(
+    r"^#{2,3}[ \t]*(?P<word>Question|Frage|Exercise|Aufgabe)[ \t]*(?P<number>\d+)[^\n]*$", re.M
+)
+PARTS = {"question": "question", "frage": "question", "exercise": "exercise", "aufgabe": "exercise"}
 EXERCISE = re.compile(r"(?P<label>Student exercise[^\n]*|Aufgabe[^\n]*):?\s*\n(?P<body>.*?)(?=\n`{3,4}\{admonition\}|\nExecuted reference|\Z)", re.S)
 # The fence length is captured and back-referenced: in MyST the outer fence is
 # longer than the one it contains, so a pattern that ends at any run of
@@ -437,16 +452,23 @@ def parse_assessment(text: str) -> list[Question]:
     blocks found six of ten and said nothing about the rest.
 
     A page without any such heading is a different shape, not a broken one:
-    `_quizzes_in_order` handles it.
+    `_quizzes_in_order` handles it. A page with a second sequence of
+    `## Exercise N:` headings alongside them is read as two sequences, each
+    numbered as the page numbers it.
     """
-    marks = list(QUESTION_HEADING.finditer(text))
-    if not marks:
+    if not QUESTION_HEADING.search(text):
         return _quizzes_in_order(text)
+    # Both words, in the order the page runs them, so that a chunk ends at the
+    # next heading of either sequence and not at the next of its own.
+    marks = list(ITEM_HEADING.finditer(text))
     questions: list[Question] = []
     for index, mark in enumerate(marks):
         stop = marks[index + 1].start() if index + 1 < len(marks) else len(text)
         chunk = text[mark.start() : stop]
         number = int(mark.group("number"))
+        word = mark.group("word")
+        part = PARTS[word.lower()]
+        label = f"{word} {number}"
 
         quizzes = parse_quiz_literals(chunk)
         if quizzes:
@@ -457,6 +479,8 @@ def parse_assessment(text: str) -> list[Question]:
                     kind=str(raw.get("type", "multiple_choice")),
                     text=str(raw.get("question", "")).strip(),
                     answers=_answers(raw),
+                    part=part,
+                    label=label,
                 )
             )
             continue
@@ -469,14 +493,27 @@ def parse_assessment(text: str) -> list[Question]:
         reference = REFERENCE.search(chunk)
         executed = EXECUTED.search(chunk)
         prompt = (exercise.group("body") if exercise else chunk[len(mark.group(0)) :]).strip()
+        solution = reference.group("body").strip() if reference else ""
         questions.append(
             Question(
                 number=number,
                 kind="exercise",
                 text=prompt,
-                note="hands-on: nothing to tick. The reference solution is revealed on judging.",
-                reference=(reference.group("body").strip() if reference else ""),
+                # Only promise what the page has. The API chapter's three
+                # exercises are "run this, then change it and see" and carry no
+                # reference solution at all; saying one would be revealed on
+                # judging would have an agent announce something that then
+                # arrives empty.
+                note=(
+                    "hands-on: nothing to tick. The reference solution is revealed on judging."
+                    if solution
+                    else "hands-on: nothing to tick, and the page gives no reference solution - "
+                    "discuss what they did instead of comparing it against one."
+                ),
+                reference=solution,
                 executed=(executed.group("body").strip() if executed else ""),
+                part=part,
+                label=label,
             )
         )
     return questions

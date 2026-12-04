@@ -119,11 +119,27 @@ def _questions(chapter: Chapter) -> list[Question]:
     return parse_assessment(_fetch.text(chapter.assessment))
 
 
-def _one(chapter: Chapter, number: int) -> Question:
-    for question in _questions(chapter):
-        if question.number == int(number):
+def _one(chapter: Chapter, number: int, part: str = "question") -> Question:
+    """One item of a self-test, by the number the page gives it.
+
+    `part` picks the sequence, because a page may run two and number both from
+    one: the API chapter's "Exercise 1" and its "Question 1" are different
+    items with the same number.
+    """
+    wanted = str(part or "question").strip().lower().rstrip("s")
+    if wanted not in ("question", "exercise"):
+        raise TextbookError(f"part is 'question' or 'exercise', not {part!r}")
+    items = _questions(chapter)
+    for question in items:
+        if question.number == int(number) and question.part == wanted:
             return question
-    raise TextbookError(f"chapter {chapter.number}'s self-test has no question {number}")
+    available = sorted(q.number for q in items if q.part == wanted)
+    if not available:
+        raise TextbookError(f"chapter {chapter.number}'s self-test has no {wanted}s")
+    raise TextbookError(
+        f"chapter {chapter.number}'s self-test has no {wanted} {number}; "
+        f"it has {wanted} {available[0]} to {available[-1]}"
+    )
 
 
 # --------------------------------------------------------------------- tools
@@ -280,14 +296,18 @@ def start_assessment(chapter: str) -> dict:
     the person what they are in for. Then `get_question` one at a time, and
     `judge_answer` after each of their answers.
 
-    Six of the API chapter's ten are multiple choice, four are hands-on
-    exercises. An exercise has nothing to tick: you show the prompt, let them
-    write code, and `judge_answer` hands you the reference solution to compare
-    against.
+    A page may run two sequences, and then both counts are reported: the API
+    chapter asks seven multiple-choice questions and sets three hands-on
+    exercises, numbered from one again. An exercise has nothing to tick: you
+    show the prompt, let them write code, and `judge_answer` hands you the
+    reference solution to compare against. Pass `part="exercise"` to
+    `get_question` to reach them.
     """
     found = _find(_chapters(), chapter)
-    questions = _questions(found)
-    return {
+    items = _questions(found)
+    exercises = [q for q in items if q.part == "exercise"]
+    questions = [q for q in items if q.part == "question"]
+    reply = {
         "chapter": found.number,
         "title": found.title,
         "link": _link(found.assessment or found.path),
@@ -299,10 +319,21 @@ def start_assessment(chapter: str) -> dict:
             "this a test rather than a reading. Nothing is graded and nothing is stored."
         ),
     }
+    if exercises:
+        # Said explicitly rather than folded into one number, so that an agent
+        # names the same thing the person sees on the page.
+        reply["exercises"] = len(exercises)
+        reply["labels"] = [q.label for q in items if q.label]
+        reply["how_to_run_it"] += (
+            f" This self-test has two parts: {len(questions)} questions and {len(exercises)} hands-on "
+            f"exercises, each numbered from one. Pass part='exercise' for the exercises; the page calls "
+            f"them {', '.join(q.label for q in exercises)}."
+        )
+    return reply
 
 
 @mcp.tool
-def get_question(chapter: str, number: int) -> dict:
+def get_question(chapter: str, number: int, part: str = "question") -> dict:
     """One question of a self-test, **without its solution**.
 
     Multiple choice comes with its options, labelled A, B, C … and in the book's
@@ -311,16 +342,26 @@ def get_question(chapter: str, number: int) -> dict:
     What is deliberately missing is which option is right and the feedback - you
     get those from `judge_answer` once the person has answered. Ask the question
     as it stands; do not reword it into a hint.
+
+    `number` is the number the page prints, and `part` says which of its two
+    sequences it belongs to - "question" by default, "exercise" for the
+    hands-on tasks that a chapter may set after its questions. `start_assessment`
+    says whether there are any.
     """
     found = _find(_chapters(), chapter)
-    question = _one(found, number)
+    question = _one(found, number, part)
     answer: dict[str, Any] = {
         "chapter": found.number,
         "number": question.number,
+        "part": question.part,
         "kind": question.kind,
         "question": question.text,
         "link": _link(found.assessment or found.path),
     }
+    if question.label:
+        # What to call it out loud, so that "question three" means the same to
+        # the agent and to the person with the page open.
+        answer["label"] = question.label
     # A grouped question is not self-contained - "Polish Drama Corpus" is a
     # label, and the heading it sits under is what asks something about it. So
     # the note travels with every kind of question, not only with an exercise.
@@ -338,7 +379,7 @@ def get_question(chapter: str, number: int) -> dict:
 
 
 @mcp.tool
-def judge_answer(chapter: str, number: int, choice: str = "") -> dict:
+def judge_answer(chapter: str, number: int, choice: str = "", part: str = "question") -> dict:
     """What the book says about the answer the person gave.
 
     For multiple choice, `choice` is the label they picked ("B", or "A,C" for
@@ -351,15 +392,29 @@ def judge_answer(chapter: str, number: int, choice: str = "") -> dict:
     turn it into a verdict on them: nothing here is graded.
     """
     found = _find(_chapters(), chapter)
-    question = _one(found, number)
+    question = _one(found, number, part)
     base: dict[str, Any] = {
         "chapter": found.number,
         "number": question.number,
+        "part": question.part,
         "kind": question.kind,
         "link": _link(found.assessment or found.path),
     }
+    if question.label:
+        base["label"] = question.label
 
     if not question.answers:
+        if not question.reference:
+            return {
+                **base,
+                "reference_solution": "",
+                "reference_output": question.executed,
+                "note": (
+                    "This exercise has no reference solution in the book - it asks the person to run "
+                    "something and see what happens. So there is nothing to compare against: talk about "
+                    "what they observed, and send them to the chapter if it did not match."
+                ),
+            }
         return {
             **base,
             "reference_solution": question.reference,
