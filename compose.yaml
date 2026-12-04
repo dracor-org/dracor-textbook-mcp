@@ -1,0 +1,78 @@
+# dracor-textbook-mcp on its own: build, run, done.
+#
+#   docker compose up -d --build
+#   docker compose logs -f
+#
+# The server then speaks MCP over HTTP at http://localhost:8301/mcp. Register it
+# with a client as a streamable-http server at that address.
+#
+# This file is for running the server by itself - on a laptop, or on a box that
+# has nothing else on it. The other deployment in this repository does not use
+# it: `eosc-deploy/` holds plain manifests for OKD on the EOSC EU Node. A setup
+# that runs several MCP servers behind one reverse proxy will want its own
+# service definition as well, to share that network.
+
+name: dracor-textbook-mcp
+
+services:
+  dracor-textbook-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: dracor-textbook-mcp:dev
+    # Published on 8301 because 8080 is taken on every machine that runs
+    # anything else. Override with TEXTBOOK_MCP_PUBLISH=9000 docker compose up.
+    ports:
+      - "${TEXTBOOK_MCP_PUBLISH:-8301}:8080"
+    # Deliberately without values: the image already carries the defaults
+    # (see the Dockerfile), and a copy of them here would be a second place to
+    # forget. Compose passes these through only if the shell has them set, so
+    # `TEXTBOOK_SITE=https://staging.example.org docker compose up` overrides
+    # the address a reader is sent to, and otherwise the image decides.
+    environment:
+      - TEXTBOOK_SOURCE
+      - TEXTBOOK_SITE
+      - TEXTBOOK_MCP_PORT
+      - TZ
+    # Nothing is stored and nothing is written: the textbook is read from
+    # raw.githubusercontent.com at runtime and cached in memory for 15 minutes.
+    # So the filesystem can be read-only, and /tmp is a small tmpfs for the
+    # one thing Python may still want to put somewhere.
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    restart: unless-stopped
+    # A plain GET on the MCP endpoint is refused in a few milliseconds - 406
+    # without an Accept header, 400 with one, because the protocol wants a
+    # session this request does not have. That is the point: any HTTP status
+    # proves the app is up and routing, while a refused connection or a
+    # timeout does not. Asking for a real MCP session would mean opening an
+    # event stream and holding it open, which is not a health check. Uses
+    # urllib because the image has no curl, and should not get one.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.error, urllib.request
+          try:
+              urllib.request.urlopen("http://127.0.0.1:8080/mcp", timeout=5)
+          except urllib.error.HTTPError:
+              sys.exit(0)
+          except Exception as exc:
+              print(type(exc).__name__, exc)
+              sys.exit(1)
+      interval: 30s
+      timeout: 10s
+      start_period: 10s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

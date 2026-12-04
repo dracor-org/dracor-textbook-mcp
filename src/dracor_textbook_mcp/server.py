@@ -47,7 +47,8 @@ SITE = os.environ.get("TEXTBOOK_SITE", DEFAULT_SITE).rstrip("/")
 mcp = FastMCP(
     name="dracor-textbook",
     instructions=(
-        "The DraCor Textbook: six chapters on programmable corpora, five of them with a self-test. "
+        "The DraCor Textbook: six chapters on programmable corpora, five of them with a self-test, "
+        "and an appendix A on running the book as an interactive notebook. "
         "Use it for how-does-DraCor-work questions - what a programmable corpus is, how corpora are "
         "built, TEI encoding, the front-end, the API, the infrastructure - and link the reader to the "
         "chapter you used. It is teaching material written by named people, not a reference database: "

@@ -73,6 +73,25 @@ docker build -t dracor-textbook-mcp:dev .
 docker run --rm -p 8301:8080 dracor-textbook-mcp:dev
 ```
 
+Or with Compose, which adds the hardening and a health check:
+
+```bash
+docker compose up -d --build        # http://localhost:8301/mcp
+docker compose ps                   # should say (healthy)
+docker compose down
+```
+
+The container is read-only and drops every capability; nothing is stored, so
+there is no volume. It needs egress to `raw.githubusercontent.com:443` and
+nothing else. To point it elsewhere, export the variable rather than editing
+the file — `compose.yaml` passes `TEXTBOOK_SOURCE`, `TEXTBOOK_SITE`,
+`TEXTBOOK_MCP_PORT` and `TZ` through from the shell and otherwise leaves the
+image's own defaults alone:
+
+```bash
+TEXTBOOK_SITE=https://staging.example.org docker compose up -d
+```
+
 ## Tests
 
 ```bash
