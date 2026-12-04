@@ -23,6 +23,7 @@ NAMES = {
     "assessment/05-api-working-with-dracor-assessment.md": "assessment-05.md",
     "assessment/02-corpus-building-in-dracor-assessment.md": "assessment-02-grouped.md",
     "assessment/06-infrastructure-assessment.md": "assessment-05-two-parts.md",
+    "assessment/03-tei-encoding-assessment.md": "assessment-06-hidden.md",
 }
 
 
@@ -214,3 +215,28 @@ def test_judging_an_exercise_without_a_solution_says_so():
     assert judged["reference_solution"] == ""
     assert "no reference solution" in judged["note"]
     assert "correct" not in judged, "there is nothing to be right about here"
+
+
+def test_no_tool_hands_over_a_hidden_answer():
+    """At the interface, not only in the parser: whatever an agent can call,
+    the answer key must not come out of it before judging."""
+    leaks = (
+        "correct_mapping",
+        "DragDropQuiz",
+        "create_answer_box",
+        "remove-input",
+        "Example answer",
+        "sort_values",
+    )
+    started = call(srv.start_assessment, chapter="03")
+    assert started["questions"] == 2
+    assert started["exercises"] == 1
+    for part, count in (("question", started["questions"]), ("exercise", started["exercises"])):
+        for number in range(1, count + 1):
+            asked = json.dumps(call(srv.get_question, chapter="03", number=number, part=part))
+            for leak in leaks:
+                assert leak not in asked, f"{part} {number} leaks {leak!r}"
+
+    # And on judging it does come out, which is the whole arrangement.
+    judged = call(srv.judge_answer, chapter="03", number=1, part="exercise")
+    assert "sort_values" in judged["reference_solution"]

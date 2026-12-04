@@ -350,3 +350,69 @@ def test_an_exercise_without_a_reference_solution_does_not_promise_one():
     solved = [q for q in with_solution if q.reference]
     assert solved, "the October page did carry reference solutions"
     assert "revealed on judging" in solved[0].note
+
+
+# ------------------------------------------------- what the page keeps folded
+
+
+LEAKS = (
+    "correct_mapping",
+    "display_quiz",
+    "DragDropQuiz",
+    "create_matching_quiz",
+    "create_answer_box",
+    "remove-input",
+    "Example answer",
+)
+
+
+def test_a_question_never_carries_what_the_page_hides():
+    """The property the whole interface exists for, tested for every shape and
+    not only for multiple choice.
+
+    It was broken and shipped: the drag-and-drop question of chapter 6 has no
+    `q = [...]` literal, so it fell into the exercise branch, whose prompt was
+    the whole section - including the cell with `correct_mapping`, the complete
+    answer key. Chapter 4's free-text question arrived with its sample answer.
+    Version 0.1.0 on the public endpoint did this from 29 October until it was
+    found on 4 December 2026, and the test that was supposed to catch it only
+    ever looked at questions with options."""
+    for item in parse_assessment(fixture("assessment-06-hidden.md")):
+        for leak in LEAKS:
+            assert leak not in item.text, f"{item.label} leaks {leak!r}"
+            assert leak not in item.note, f"{item.label}'s note leaks {leak!r}"
+
+
+def test_what_is_hidden_is_kept_as_the_solution():
+    """Removed from the question, not thrown away: a dropdown is the book's own
+    answer and belongs in `judge_answer`. Both fence characters occur -
+    `:::{dropdown}` in the API chapter, an `{admonition}` with
+    `:class: tip dropdown` in the front-end chapter - and the titles vary, so
+    the class is matched and not the title."""
+    items = parse_assessment(fixture("assessment-06-hidden.md"))
+    answer_box = next(q for q in items if q.number == 2 and q.part == "question")
+    assert "Calderón Drama Corpus" in answer_box.reference
+    assert "Example answer" in answer_box.reference, "the title says what kind of answer it is"
+    assert "revealed on judging" in answer_box.note
+
+    exercise = next(q for q in items if q.part == "exercise")
+    assert "sort_values" in exercise.reference
+    assert "Run it, then sort it" in exercise.text, "the task itself stays"
+
+
+def test_a_visible_code_cell_stays_with_its_task():
+    """Only cells the page does not render are removed. "Run this code and
+    change it" is an exercise whose code is the exercise - stripping every cell
+    would leave the person with nothing to run."""
+    exercise = next(q for q in parse_assessment(fixture("assessment-06-hidden.md")) if q.part == "exercise")
+    assert "import pandas" in exercise.text
+    assert "plays.shape" in exercise.text
+
+
+def test_the_question_that_remains_is_still_a_question():
+    """Closing the leak must not empty the question. What the reader sees above
+    the hidden cell is the question, and that is what has to arrive."""
+    items = parse_assessment(fixture("assessment-06-hidden.md"))
+    matching = next(q for q in items if q.number == 1 and q.part == "question")
+    assert "Match each component of the DraCor system" in matching.text
+    assert len(matching.text.split()) >= 8

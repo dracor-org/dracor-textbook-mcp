@@ -443,6 +443,85 @@ def _quizzes_in_order(text: str) -> list[Question]:
     return out
 
 
+# What the page hides from the reader at the moment it asks. Two forms, both
+# measured against the book rather than assumed (4.12.2026):
+#
+#   - a `{code-cell}` tagged `remove-input`: its source is not rendered. Every
+#     quiz in the book is built in such a cell, and the cell carries the answer
+#     key - `display_quiz` literals, `create_matching_quiz(correct_mapping=…)`,
+#     `create_answer_box`. `remove-input` is the only tag used anywhere in the
+#     self-tests, 56 times, so this is a reliable signal and not a guess.
+#   - a dropdown: `:::{dropdown} Solution`, or an `{admonition}` whose
+#     `:class:` contains `dropdown`. Titles vary - "Answer", "Possible
+#     solution", "Example answer (for self-check)" - so the class is what is
+#     matched, as the textbook session advised.
+#
+# Both must stay out of a question. `get_question` used to hand over the whole
+# section, which meant the drag-and-drop question of chapter 6 arrived with its
+# `correct_mapping` and the free-text question of chapter 4 with its sample
+# answer. That breaks the one property this server is built on.
+BLOCK_OPEN = re.compile(r"^(?P<fence>`{3,}|:{3,})\{(?P<name>[a-z-]+)\}(?P<arg>[^\n]*)$", re.M)
+CLASS_LINE = re.compile(r"^[ \t]*:class:[^\n]*$", re.M)
+TAGS_LINE = re.compile(r"^[ \t]*:tags:[^\n]*$", re.M)
+
+
+def _blocks(text: str):
+    """Walk the top-level directive blocks of a chunk, in order.
+
+    Yields `(kind, opening, body, whole)` where kind is "hidden" for a cell the
+    page does not render, "solution" for a dropdown, and "" for everything
+    else. A block ends at a closing fence identical to its opening one, which
+    is MyST's rule: a nested fence is shorter than the one around it.
+    """
+    position = 0
+    while True:
+        found = BLOCK_OPEN.search(text, position)
+        if not found:
+            if text[position:]:
+                yield "", "", "", text[position:]
+            return
+        if found.start() > position:
+            yield "", "", "", text[position : found.start()]
+        fence = found.group("fence")
+        close = re.compile(rf"^{re.escape(fence)}[ \t]*$", re.M)
+        end = close.search(text, found.end())
+        stop = end.end() if end else len(text)
+        whole = text[found.start() : stop]
+        body = text[found.end() : end.start()] if end else text[found.end() :]
+        name = found.group("name")
+        options = "\n".join(
+            line for line in body.splitlines() if line.strip().startswith(":")
+        )
+        if name == "dropdown" or (CLASS_LINE.search(options) and "dropdown" in options):
+            kind = "solution"
+        elif name == "code-cell" and "remove-input" in options:
+            kind = "hidden"
+        else:
+            kind = ""
+        yield kind, found.group(0), body, whole
+        position = stop
+
+
+def strip_hidden(text: str) -> tuple[str, str]:
+    """A chunk as the reader sees it, and what the page keeps folded away.
+
+    The second value is the solution, to be revealed on judging and never
+    before.
+    """
+    visible, solutions = [], []
+    for kind, opening, body, whole in _blocks(text):
+        if kind == "hidden":
+            continue
+        if kind == "solution":
+            title = re.sub(r"^.*?\}", "", opening).strip()
+            lines = [line for line in body.splitlines() if not line.strip().startswith(":")]
+            text_of_it = "\n".join(lines).strip()
+            solutions.append(f"{title}\n{text_of_it}".strip() if title else text_of_it)
+            continue
+        visible.append(whole)
+    return "".join(visible).strip(), "\n\n".join(s for s in solutions if s).strip()
+
+
 def parse_assessment(text: str) -> list[Question]:
     """Every question of one self-test, in the order the page asks them.
 
@@ -489,11 +568,20 @@ def parse_assessment(text: str) -> list[Question]:
         # shows, and the reference solution sits in a dropdown - hidden until
         # the reader asks for it. The split between `prompt` and `reference`
         # keeps that, one level down.
+        # The section without what the page folds away, and that folded part
+        # kept aside as the solution. Everything else here is a fallback for
+        # the older conventions ("Student exercise:", "{admonition} Reference
+        # solution", "Executed reference output"), which as of 4.12.2026 occur
+        # nowhere in the book any more - kept so that a page still using them
+        # would not break, not because anything relies on them.
+        body = chunk[len(mark.group(0)) :]
+        prompt, folded = strip_hidden(body)
         exercise = EXERCISE.search(chunk)
         reference = REFERENCE.search(chunk)
         executed = EXECUTED.search(chunk)
-        prompt = (exercise.group("body") if exercise else chunk[len(mark.group(0)) :]).strip()
-        solution = reference.group("body").strip() if reference else ""
+        if exercise:
+            prompt = strip_hidden(exercise.group("body"))[0]
+        solution = folded or (reference.group("body").strip() if reference else "")
         questions.append(
             Question(
                 number=number,
