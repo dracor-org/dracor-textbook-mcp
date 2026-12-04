@@ -1,6 +1,6 @@
 [project]
 name = "dracor-textbook-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "MCP server over the DraCor Textbook: contents and chapter status, chapter and section text, and self-tests run question by question without giving the answers away."
 authors = [
     { name = "Ingo Börner", email = "ingo.boerner@uni-potsdam.de" },
