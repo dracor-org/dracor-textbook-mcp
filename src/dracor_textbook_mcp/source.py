@@ -99,10 +99,18 @@ class ChapterMeta:
 
     The front matter and the "Chapter metadata" admonition do not agree on
     everything and are not merged into one field here: the admonition carries a
-    review status and a reviewer that the front matter does not have, and a
-    chapter may additionally be flagged as a draft by a warning in its body.
-    Reporting all three separately is the point - a single "status" would be an
-    invention.
+    review status and a reviewer that the front matter does not have. Reporting
+    both separately is the point - a single "status" would be an invention.
+
+    Two fields are gone, because the book no longer makes those statements
+    (Ingo, 4.12.2026). `draft` was read from a `{warning}` in a chapter's body;
+    Julia removed the last one on 23 November and the field then reported
+    `False` for every chapter while the server's instructions still told agents
+    to mind a chapter marked draft - advice about something that no longer
+    exists. `version` is being dropped from the chapters (issue #38, chapter 4
+    already has none), and a field that is empty for three of seven chapters
+    and about to be empty for all is worse than no field: it invites the reader
+    to conclude that an unversioned chapter is unfinished.
     """
 
     title: str = ""
@@ -111,11 +119,8 @@ class ChapterMeta:
     description: str = ""
     keywords: tuple[str, ...] = ()
     license: str = ""
-    version: str = ""
     review_status: str = ""
     reviewer: str = ""
-    draft: bool = False
-    draft_note: str = ""
 
 
 @dataclass
@@ -261,22 +266,10 @@ def parse_chapter_meta(text: str) -> ChapterMeta:
             value = found.group("value").strip()
             if label in ("author", "authors") and value:
                 meta.authors = meta.authors or _people(value)
-            elif label == "version":
-                meta.version = value
             elif label in ("review status", "status"):
                 meta.review_status = value
             elif label in ("reviewer", "reviewers"):
                 meta.reviewer = value
-
-    # A chapter can also be marked a draft by a warning in its body, which is
-    # not the same statement as an empty review status: chapter 2 carries it
-    # while naming a reviewer. Both are reported.
-    warning = re.search(r"\{warning\}\s*(?P<body>.*?)(?:\n```|\n````|\Z)", body, re.S)
-    if warning:
-        note = " ".join(warning.group("body").split())
-        if re.search(r"\bdraft\b", note, re.I):
-            meta.draft = True
-            meta.draft_note = note[:400]
     return meta
 
 

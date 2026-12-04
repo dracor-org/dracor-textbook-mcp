@@ -64,7 +64,7 @@ mcp = FastMCP(
         "something is not covered. For \"what is X\" prefer glossary, which gives the authors' own "
         "definition and the chapter it stands in. The textbook is in English. "
         "It is teaching material written by named people, not a reference database: "
-        "say which chapter an answer comes from, and mind a chapter marked draft. For the current "
+        "say which chapter an answer comes from. For the current "
         "state of a corpus or a play, this is the wrong source - ask the DraCor API instead. "
         "To run a self-test with somebody, call start_assessment, then get_question and judge_answer "
         "one question at a time; the solutions are deliberately not in get_question's answer."
@@ -200,13 +200,13 @@ def textbook_contents() -> dict:
     """What the textbook contains, and in what state.
 
     The editorial order from the book's own table of contents, with each
-    chapter's authors, version and review status, whether it is marked a draft,
-    and whether it has a self-test. Start here.
+    chapter's authors, its review status and reviewers, and whether it has a
+    self-test. Start here.
 
-    Status comes from two places that do not always agree and are reported
-    separately: `review_status` is what the chapter's metadata block says, and
-    `draft` is a warning in its body. A chapter can name a reviewer and still
-    be a draft.
+    `review_status` is the chapter's own word for where it stands - currently
+    "reviewed" or "revised" - and is passed through as the authors wrote it,
+    including its capitalisation, because whether those two words mean
+    different things is theirs to say and not ours to flatten.
     """
     out = []
     for chapter in _chapters():
@@ -219,11 +219,8 @@ def textbook_contents() -> dict:
                 "link": _link(chapter.path),
                 "authors": list(meta.authors),
                 "date": meta.date,
-                "version": meta.version,
                 "review_status": meta.review_status,
                 "reviewer": meta.reviewer,
-                "draft": meta.draft,
-                "draft_note": meta.draft_note,
                 "description": meta.description,
                 "keywords": list(meta.keywords),
                 "license": meta.license,
@@ -266,7 +263,8 @@ def read_chapter(chapter: str, section: str = "") -> dict:
     `chapter_sections` first is usually the better move.
 
     Always quote the `link` when you use this in an answer. The text is teaching
-    material by named authors, and a chapter marked draft may still change.
+    material by named authors, and the book is a release candidate: a chapter
+    may still change.
     """
     found = _find(_chapters(), chapter)
     raw = _fetch.text(found.path)
@@ -277,7 +275,7 @@ def read_chapter(chapter: str, section: str = "") -> dict:
         "title": found.title,
         "link": _link(found.path),
         "authors": list(meta.authors),
-        "draft": meta.draft,
+        "review_status": meta.review_status,
     }
     if section:
         part = one_section(prose, section)

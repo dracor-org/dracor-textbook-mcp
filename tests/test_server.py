@@ -144,10 +144,15 @@ def test_the_site_address_is_configuration_not_a_constant(monkeypatch):
     assert link == "https://dracor.org/textbook/chapters/05-api-working-with-dracor-programmatically.html"
 
 
-def test_a_chapter_marked_draft_says_so_when_it_is_read():
-    """So that an answer built on it can carry the caveat."""
-    assert call(srv.read_chapter, chapter="02")["draft"] is True
-    assert call(srv.read_chapter, chapter="05")["draft"] is False
+def test_reading_a_chapter_says_where_it_stands():
+    """`draft` used to be reported here and is gone with the marker it read.
+    What remains is the chapter's own review status, so an answer built on the
+    text can say how settled it is."""
+    assert call(srv.read_chapter, chapter="02")["review_status"] == "in progress"
+    assert call(srv.read_chapter, chapter="05")["review_status"] == "Revised"
+    for number in ("02", "05"):
+        assert "draft" not in call(srv.read_chapter, chapter=number)
+        assert "version" not in call(srv.textbook_contents)["chapters"][0]
 
 
 def test_figures_come_with_their_caption_and_a_usable_url():

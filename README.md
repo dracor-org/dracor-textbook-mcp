@@ -32,14 +32,14 @@ The six are the book's **editors**; each chapter has its own authors, and
 material marked otherwise. The current state is the **release candidate**
 1.0.0-rc.1, archived on Zenodo; an EPUB is attached to each GitHub release.
 Chapters carry a review status in their metadata, which this server passes
-through — none of them is marked a draft at the moment.
+through as the authors wrote it.
 
 ## Why not just give an agent the URL
 
 Because the textbook is two things at once — the answer to a user's question and
 the thing worth pointing them at. Retrieval is therefore curated: an agent gets
-the editorial order from the book's own table of contents, is told which chapters
-are drafts, and gets a citable link with every answer.
+the editorial order from the book's own table of contents, is told how far each
+chapter has been reviewed, and gets a citable link with every answer.
 
 And because a self-test only works if the answers are withheld. **Asking and
 judging are separate calls.** `get_question` returns the question and its options
@@ -60,7 +60,7 @@ agent's number eight.
 
 | Tool | What it answers |
 |---|---|
-| `textbook_contents()` | the chapters in editorial order, with authors, version, review status, whether a chapter is a draft, and whether it has a self-test |
+| `textbook_contents()` | the chapters in editorial order, with authors, review status and reviewers, and whether a chapter has a self-test |
 | `chapter_sections(chapter)` | the headings of one chapter, to pick before reading |
 | `read_chapter(chapter, section?)` | the text, as readable Markdown — directives unwrapped, cell tags dropped |
 | `search_textbook(query)` | ranked full-text search: chapter, section, snippet, link, and which words the book never uses |
@@ -163,7 +163,8 @@ parser:
 - the admonition holding a reference solution is fenced **longer** than the
   code block inside it, so the closing fence has to be the one that opened
 - `author:` in one chapter, `authors:` with two names in another
-- a chapter can be flagged a draft *and* name a reviewer: two statements, not one
+- a chapter's review status is passed through unchanged, capitalisation included:
+  whether "reviewed" and "revised" mean different things is the editors' call
 
 ## What this is not
 

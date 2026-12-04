@@ -78,20 +78,25 @@ def test_authors_are_read_however_they_were_written():
     assert two.authors == ("Daniil Skorinkin", "Julia Jennifer Beine")
 
 
-def test_a_draft_and_a_review_status_are_two_statements():
-    """They come from two places - a warning in the body and the metadata block -
-    and a chapter can carry both. Merging them into one "status" would be an
-    invention."""
+def test_the_review_status_is_passed_through_as_the_authors_wrote_it():
+    """Including its capitalisation. The book says "reviewed" for chapter 1 and
+    "revised" or "Revised" for the others, and whether those two words mean
+    different things is the editors' to say - normalising them here would be a
+    judgement dressed up as tidiness.
+
+    There is no `draft` and no `version` any more. `draft` was read from a
+    `{warning}` in the body; the last one was removed from the book on 23
+    November 2026, so the field reported `False` for every chapter while the
+    instructions still told agents to mind a draft. `version` is being dropped
+    from the chapters and was already empty for three of seven."""
     two = parse_chapter_meta(fixture("chapter-02.md"))
-    assert two.draft is True
-    assert "draft" in two.draft_note.lower()
     assert two.review_status == "in progress"
+    assert not hasattr(two, "draft")
+    assert not hasattr(two, "version")
 
     five = parse_chapter_meta(fixture("chapter-05.md"))
-    assert five.draft is False
     assert five.review_status == "Revised"
     assert five.reviewer == "Antonio Rojas Castro"
-    assert five.version.startswith("0.2")
 
 
 # ---------------------------------------------------------------- self-tests
