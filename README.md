@@ -1,12 +1,38 @@
 # dracor-textbook-mcp
 
-MCP server over the [DraCor Textbook](https://textbook.dracor.org/):
-its contents and the state of each chapter, chapter and section text, the
-figures, and the self-tests — run question by question, without giving the
-answers away.
+This server **accompanies the [DraCor Textbook](https://textbook.dracor.org/)
+and makes it available to large language models** over the Model Context
+Protocol: the book's contents and the state of each chapter, chapter and
+section text, the figures, full-text search, and the self-tests — run question
+by question, without giving the answers away.
 
 Source of the content: [`dracor-org/dracor-textbook`](https://github.com/dracor-org/dracor-textbook),
 a Jupyter Book. No token: the repository is public.
+
+## The textbook
+
+> The DraCor Textbook is a curated, pedagogically structured Open Educational
+> Resource (OER) for working with the programmable drama corpora of DraCor.
+> This book covers corpus building, TEI encoding, the DraCor front-end, the
+> DraCor API and the DraCor infrastructure.
+
+**DOI:** [10.5281/zenodo.24711687](https://doi.org/10.5281/zenodo.24711687)
+(concept DOI — always resolves to the latest version)
+
+**Cite the book, not this server**, whenever you pass on something it says:
+
+> Rojas Castro, Antonio; Börner, Ingo; Beine, Julia Jennifer; Skorinkin,
+> Daniil; Trilcke, Peer; Fischer, Frank (eds.) 2026. *DraCor Textbook: An Open
+> Educational Resource for Programmable Drama Corpora.* Version 1.0.0-rc.1.
+> DraCor. <https://doi.org/10.5281/zenodo.24711687>
+
+The six are the book's **editors**; each chapter has its own authors, and
+`textbook_contents()` names them per chapter. The book is licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), except third-party
+material marked otherwise. The current state is the **release candidate**
+1.0.0-rc.1, archived on Zenodo; an EPUB is attached to each GitHub release.
+Chapters carry a review status in their metadata, which this server passes
+through — none of them is marked a draft at the moment.
 
 ## Why not just give an agent the URL
 
@@ -125,8 +151,22 @@ parser:
 
 ## Author and licence
 
-Ingo Börner (<ingo.boerner@uni-potsdam.de>), MIT.
+Written by Ingo Börner (<ingo.boerner@uni-potsdam.de>). Copyright DraCor,
+[MIT](LICENSE.md). `CITATION.cff` carries both citations: this server, and the
+textbook it serves.
 
-The textbook itself is written by its chapter authors — `textbook_contents()`
-names them per chapter — and licensed CC BY 4.0. Quote the chapter, not this
-server.
+The licence covers **this software only**. Everything the server delivers —
+chapter text, figures, self-test questions — belongs to the book and is CC BY
+4.0. Quote the chapter, not this server.
+
+## Funding
+
+This server accompanies the DraCor Textbook, which was developed in the
+context of
+[“DraCorOS. Fostering Open Science in Digital Humanities by connecting the
+‘DraCor’ Ecosystem to EOSC”](https://oscars-project.eu/projects/dracoros-fostering-open-science-digital-humanities-connecting-dracor-ecosystem-eosc),
+a project funded by [OSCARS](https://oscars-project.eu/).
+
+We acknowledge the OSCARS project, which has received funding from the European
+Commission’s Horizon Europe Research and Innovation programme under grant
+agreement [Nº. 101129751](https://cordis.europa.eu/project/id/101129751).

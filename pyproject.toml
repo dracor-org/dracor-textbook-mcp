@@ -5,6 +5,8 @@ description = "MCP server over the DraCor Textbook: contents and chapter status,
 authors = [
     { name = "Ingo Börner", email = "ingo.boerner@uni-potsdam.de" },
 ]
+license = "MIT"
+license-files = ["LICENSE.md"]
 requires-python = ">=3.10"
 dependencies = [
     "requests",
@@ -13,6 +15,11 @@ dependencies = [
 
 [project.optional-dependencies]
 mcp = ["fastmcp>=2"]
+
+[project.urls]
+Homepage = "https://textbook.dracor.org/"
+Repository = "https://github.com/dracor-org/dracor-textbook-mcp"
+Textbook = "https://github.com/dracor-org/dracor-textbook"
 
 [project.scripts]
 dracor-textbook-mcp = "dracor_textbook_mcp.server:main"
