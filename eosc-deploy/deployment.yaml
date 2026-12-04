@@ -10,7 +10,7 @@ metadata:
     app.kubernetes.io/name: dracor-textbook-mcp
     app.kubernetes.io/part-of: dracor-textbook
     app.kubernetes.io/component: mcp
-    app.kubernetes.io/version: "0.2.0"
+    app.kubernetes.io/version: "0.3.0"
 spec:
   replicas: 1
   # Stateless (the only state is a 15-minute in-process cache), so a rolling
@@ -27,15 +27,15 @@ spec:
         app.kubernetes.io/name: dracor-textbook-mcp
         app.kubernetes.io/part-of: dracor-textbook
         app.kubernetes.io/component: mcp
-        app.kubernetes.io/version: "0.2.0"
+        app.kubernetes.io/version: "0.3.0"
     spec:
       containers:
         - name: mcp
           # Through EOSC's Harbor `base/` Docker Hub proxy, not docker.io: all
           # tenants on eu-2 share one egress IP and Docker Hub's anonymous pull
-          # limit. Pinned by digest: ingoboerner/dracor-textbook-mcp:0.2.0
+          # limit. Pinned by digest: ingoboerner/dracor-textbook-mcp:0.3.0
           # (multi-arch index, amd64 + arm64, fastmcp 4.1.4).
-          image: registry.eu-2.paas.open-science-cloud.ec.europa.eu/base/ingoboerner/dracor-textbook-mcp@sha256:d7c2ce9c85364a4ab671602af4c7feabe4c8543b6331de7c00f5b00a57448da8
+          image: registry.eu-2.paas.open-science-cloud.ec.europa.eu/base/ingoboerner/dracor-textbook-mcp@sha256:b86c1a334d2ba65f9c604c38e9e22250af35343d8b512c46e4879c3a9e8e2e23
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
